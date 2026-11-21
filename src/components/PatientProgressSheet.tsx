@@ -1,8 +1,18 @@
 import React, { useState } from 'react';
-import { User, ProgressNote, PaymentMethod, PatientAnamnesis, ClinicalEvaluations } from '../types';
+import {
+  AdaptiveWeeklyPlanRecord,
+  ClinicalEvaluations,
+  PatientAnamnesis,
+  PaymentMethod,
+  ProgressNote,
+  SessionAreaOutcome,
+  SessionPerformanceRating,
+  User
+} from '../types';
 import { WeeklyHomePracticeModal } from './WeeklyHomePracticeModal';
 import { CompanyDocumentHeader } from './CompanyDocumentHeader';
 import { formatDateDMY } from '../utils/ageHelper';
+import { CLINICAL_WORK_AREAS } from '../utils/adaptiveWeeklyPlanHelper';
 import { 
   Calendar, 
   CreditCard, 
@@ -29,9 +39,12 @@ interface PatientProgressSheetProps {
   selectedPatientId: string;
   onSelectPatient: (patientId: string) => void;
   progressNotes: ProgressNote[];
+  adaptiveWeeklyPlans?: AdaptiveWeeklyPlanRecord[];
   onAddProgressNote: (note: Omit<ProgressNote, 'id'>) => void;
   onUpdateProgressNote: (note: ProgressNote) => void;
   onDeleteProgressNote: (noteId: string) => void;
+  onSaveAdaptivePlan?: (plan: AdaptiveWeeklyPlanRecord) => Promise<void> | void;
+  onOpenProgressReport?: () => void;
   onAddNewPatient?: () => void;
   anamnesisData?: Record<string, PatientAnamnesis>;
   evaluationsData?: Record<string, ClinicalEvaluations>;
@@ -45,9 +58,12 @@ export const PatientProgressSheet: React.FC<PatientProgressSheetProps> = ({
   selectedPatientId,
   onSelectPatient,
   progressNotes,
+  adaptiveWeeklyPlans = [],
   onAddProgressNote,
   onUpdateProgressNote,
   onDeleteProgressNote,
+  onSaveAdaptivePlan,
+  onOpenProgressReport,
   onAddNewPatient,
   anamnesisData,
   evaluationsData,
@@ -79,11 +95,17 @@ export const PatientProgressSheet: React.FC<PatientProgressSheetProps> = ({
   const [formPaymentAmount, setFormPaymentAmount] = useState<number>(25000);
   const [formPaymentDate, setFormPaymentDate] = useState<string>(() => formatDateDMY(new Date().toISOString().slice(0, 10)));
   const [formNotes, setFormNotes] = useState('');
+  const [formWorkedGoals, setFormWorkedGoals] = useState<string[]>([]);
+  const [formCustomGoal, setFormCustomGoal] = useState('');
+  const [formAreaOutcomes, setFormAreaOutcomes] = useState<SessionAreaOutcome[]>([]);
+  const [formSessionObservations, setFormSessionObservations] = useState('');
 
   const currentPatient = patients.find(p => p.id === selectedPatientId) || patients[0];
 
   // Notes filtered for current user
   const patientNotes = progressNotes.filter(n => n.patientId === currentPatient?.id);
+  const progressIntervalTarget = Math.max(1, Number(currentPatient?.progressReportIntervalSessions) || 10);
+  const isProgressReportDue = Boolean(currentPatient && patientNotes.length >= progressIntervalTarget);
 
   const filteredNotes = patientNotes.filter(n => 
     n.notes.toLowerCase().includes(searchFilter.toLowerCase()) ||
@@ -104,6 +126,13 @@ export const PatientProgressSheet: React.FC<PatientProgressSheetProps> = ({
     setFormPaymentAmount(25000);
     setFormPaymentDate(`${dd}-${mm}-${yyyy}`);
     setFormNotes('');
+    setFormWorkedGoals([]);
+    setFormCustomGoal('');
+    setFormAreaOutcomes([
+      { area: 'Equilibrio y control postural', rating: 'Se mantuvo', observation: '' },
+      { area: 'Coordinación y praxia global', rating: 'Se mantuvo', observation: '' }
+    ]);
+    setFormSessionObservations('');
     setEditingNote(null);
     setShowAddModal(true);
   };
@@ -116,12 +145,48 @@ export const PatientProgressSheet: React.FC<PatientProgressSheetProps> = ({
     setFormPaymentAmount(typeof note.amount === 'number' ? note.amount : (note.paymentMethod === 'Fonasa' ? 14500 : note.paymentMethod === 'Particular' ? 30000 : 25000));
     setFormPaymentDate(note.paymentDate || note.date);
     setFormNotes(note.notes);
+    setFormWorkedGoals(note.workedGoals || []);
+    setFormCustomGoal('');
+    setFormAreaOutcomes(
+      (note.areaOutcomes || []).map(a => ({
+        ...a,
+        rating: a.rating || ((a as unknown as { performance?: SessionPerformanceRating }).performance ?? 'Se mantuvo')
+      }))
+    );
+    setFormSessionObservations(note.sessionObservations || '');
     setShowAddModal(true);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!formNotes.trim() || !currentPatient) return;
+  const toggleAreaOutcome = (areaName: string) => {
+    setFormAreaOutcomes(prev => {
+      const exists = prev.some(a => a.area === areaName);
+      if (exists) return prev.filter(a => a.area !== areaName);
+      if (prev.length >= 5) return prev;
+      return [...prev, { area: areaName, rating: 'Se mantuvo' as SessionPerformanceRating, observation: '' }];
+    });
+  };
+
+  const updateAreaPerformance = (areaName: string, rating: SessionPerformanceRating) => {
+    setFormAreaOutcomes(prev =>
+      prev.map(a => (a.area === areaName ? { ...a, rating } : a))
+    );
+  };
+
+  const updateAreaObservation = (areaName: string, observation: string) => {
+    setFormAreaOutcomes(prev =>
+      prev.map(a => (a.area === areaName ? { ...a, observation } : a))
+    );
+  };
+
+  const persistCurrentModalNote = () => {
+    if (!formNotes.trim() || !currentPatient) return false;
+
+    const cleanedOutcomes: SessionAreaOutcome[] = formAreaOutcomes.map(a => ({
+      area: a.area,
+      rating: a.rating || ((a as unknown as { performance?: SessionPerformanceRating }).performance ?? 'Se mantuvo'),
+      observation: a.observation?.trim() || ''
+    }));
+    const cleanedGoals = formWorkedGoals.map(g => g.trim()).filter(Boolean);
 
     if (editingNote) {
       onUpdateProgressNote({
@@ -131,7 +196,10 @@ export const PatientProgressSheet: React.FC<PatientProgressSheetProps> = ({
         paymentStatus: formPaymentStatus,
         amount: Number(formPaymentAmount) || 0,
         paymentDate: formPaymentDate || formDate,
-        notes: formNotes.trim()
+        notes: formNotes.trim(),
+        workedGoals: cleanedGoals,
+        areaOutcomes: cleanedOutcomes,
+        sessionObservations: formSessionObservations.trim() || undefined
       });
     } else {
       onAddProgressNote({
@@ -142,12 +210,21 @@ export const PatientProgressSheet: React.FC<PatientProgressSheetProps> = ({
         amount: Number(formPaymentAmount) || 0,
         paymentDate: formPaymentDate || formDate,
         notes: formNotes.trim(),
-        professionalName: clinicianName || 'Klgo/a. Profesional Tratante'
+        professionalName: clinicianName || 'Klgo/a. Profesional Tratante',
+        workedGoals: cleanedGoals,
+        areaOutcomes: cleanedOutcomes,
+        sessionObservations: formSessionObservations.trim() || undefined
       });
     }
 
     setShowAddModal(false);
     setEditingNote(null);
+    return true;
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    persistCurrentModalNote();
   };
 
   // Quick insertion helpers for common clinical pediatric therapy notes
@@ -160,7 +237,7 @@ export const PatientProgressSheet: React.FC<PatientProgressSheetProps> = ({
   const handleExportCSV = () => {
     if (!currentPatient) return;
     const headers = [
-      'PACIENTE',
+      'USUARIO',
       'RUT',
       'FECHA DE NACIMIENTO',
       'FICHA CLINICA',
@@ -199,7 +276,7 @@ export const PatientProgressSheet: React.FC<PatientProgressSheetProps> = ({
 
   const handleExportAllCSV = () => {
     const headers = [
-      'PACIENTE',
+      'USUARIO',
       'RUT',
       'FECHA DE NACIMIENTO',
       'FICHA CLINICA',
@@ -212,7 +289,7 @@ export const PatientProgressSheet: React.FC<PatientProgressSheetProps> = ({
 
     const allRows: string[][] = [];
 
-    // Group notes by each patient
+    // Group notes by each user
     patients.forEach(patient => {
       const notesForPatient = progressNotes.filter(n => n.patientId === patient.id);
       if (notesForPatient.length > 0) {
@@ -230,7 +307,7 @@ export const PatientProgressSheet: React.FC<PatientProgressSheetProps> = ({
           ]);
         });
       } else {
-        // Patient with no notes yet
+        // User with no notes yet
         allRows.push([
           `${patient.firstName} ${patient.lastName}`,
           patient.rut,
@@ -255,13 +332,13 @@ export const PatientProgressSheet: React.FC<PatientProgressSheetProps> = ({
     const link = document.createElement('a');
     link.setAttribute('href', url);
     const dateStr = new Date().toISOString().slice(0, 10);
-    link.setAttribute('download', `Plantilla_Progreso_CONSOLIDADO_Todos_Pacientes_${dateStr}.csv`);
+    link.setAttribute('download', `Plantilla_Progreso_CONSOLIDADO_Todos_Usuarios_${dateStr}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
 
-    setDownloadNotice(`¡Descargado archivo CSV consolidado con todos los ${patients.length} pacientes y sus notas de progreso!`);
+    setDownloadNotice(`¡Descargado archivo CSV consolidado con todos los ${patients.length} usuarios y sus notas de progreso!`);
     setTimeout(() => setDownloadNotice(null), 5000);
   };
 
@@ -392,14 +469,32 @@ export const PatientProgressSheet: React.FC<PatientProgressSheetProps> = ({
           </div>
         </div>
 
-        {/* Right Side: Section Banner "PROGRESO DEL USUARIO" */}
-        <div className="md:col-span-4 flex flex-col justify-center items-start md:items-end text-left md:text-right">
+        {/* Right Side: Section Banner "PROGRESO DEL USUARIO" + Progress Report Alert */}
+        <div className="md:col-span-4 flex flex-col justify-center items-start md:items-end text-left md:text-right gap-1.5">
           <span className="text-xl sm:text-2xl font-black tracking-tight text-slate-400/90 uppercase">
             PROGRESO DEL USUARIO
           </span>
           <span className="text-xs text-slate-500 font-medium">
-            {patientNotes.length} sesión{patientNotes.length === 1 ? '' : 'es'} registrada{patientNotes.length === 1 ? '' : 's'}
+            {patientNotes.length} sesión{patientNotes.length === 1 ? '' : 'es'} registrada{patientNotes.length === 1 ? '' : 's'} (corte cada {progressIntervalTarget})
           </span>
+          {currentPatient && (isProgressReportDue || onOpenProgressReport) && (
+            <div className="flex flex-wrap items-center gap-2 mt-1">
+              {isProgressReportDue && (
+                <span className="px-2.5 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-black animate-pulse">
+                  ⚠️ Corresponde informe de progreso
+                </span>
+              )}
+              {onOpenProgressReport && (
+                <button
+                  type="button"
+                  onClick={onOpenProgressReport}
+                  className="px-3 py-1 bg-cyan-700 hover:bg-cyan-600 text-white text-[11px] font-bold rounded-lg shadow-2xs transition-colors cursor-pointer"
+                >
+                  Generar informe de progreso →
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
       </div>
@@ -444,7 +539,7 @@ export const PatientProgressSheet: React.FC<PatientProgressSheetProps> = ({
             {filteredNotes.length === 0 ? (
               <tr>
                 <td colSpan={4} className="py-12 text-center text-slate-400 italic bg-white">
-                  No se registran notas de progreso para este paciente aún. Haz clic en <strong>"+ Nueva Nota de Progreso"</strong> para registrar la primera sesión.
+                  No se registran notas de progreso para este usuario aún. Haz clic en <strong>"+ Nueva Nota de Progreso"</strong> para registrar la primera sesión.
                 </td>
               </tr>
             ) : (
@@ -499,13 +594,40 @@ export const PatientProgressSheet: React.FC<PatientProgressSheetProps> = ({
                     </div>
                   </td>
 
-                  {/* NOTAS DE PROGRESO Column (Rich narrative text) */}
-                  <td className="py-4 px-5 text-slate-800 leading-relaxed align-top font-normal font-sans">
+                  {/* NOTAS DE PROGRESO Column (Rich narrative text + closing outcomes) */}
+                  <td className="py-4 px-5 text-slate-800 leading-relaxed align-top font-normal font-sans space-y-2">
                     <p className="whitespace-pre-line text-xs sm:text-[13px] leading-6">
                       {note.notes}
                     </p>
+                    {note.areaOutcomes && note.areaOutcomes.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 pt-1">
+                        {note.areaOutcomes.map((ao, idx) => {
+                          const areaRating = ao.rating || ((ao as unknown as { performance?: SessionPerformanceRating }).performance ?? 'Se mantuvo');
+                          return (
+                            <span
+                              key={idx}
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                                areaRating === 'Mejoró'
+                                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                  : areaRating === 'Retrocedió'
+                                  ? 'bg-rose-50 text-rose-800 border-rose-200'
+                                  : 'bg-amber-50 text-amber-800 border-amber-200'
+                              }`}
+                            >
+                              <span>{ao.area}:</span>
+                              <strong>{areaRating}</strong>
+                            </span>
+                          );
+                        })}
+                      </div>
+                    )}
+                    {note.sessionObservations && (
+                      <p className="text-[11px] text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5">
+                        <strong>Cierre para pauta en casa:</strong> {note.sessionObservations}
+                      </p>
+                    )}
                     {note.professionalName && (
-                      <span className="text-[10px] text-slate-400 block mt-2">
+                      <span className="text-[10px] text-slate-400 block mt-1">
                         Registrado por: {note.professionalName}
                       </span>
                     )}
@@ -558,7 +680,7 @@ export const PatientProgressSheet: React.FC<PatientProgressSheetProps> = ({
 
         {patients.length === 0 ? (
           <span className="text-slate-500 text-xs italic px-2 py-1">
-            (Sin pacientes en la planilla de progreso)
+            (Sin usuarios en la planilla de progreso)
           </span>
         ) : (
           patients.map((patient) => {
@@ -585,7 +707,7 @@ export const PatientProgressSheet: React.FC<PatientProgressSheetProps> = ({
           <button
             onClick={onAddNewPatient}
             className="px-2.5 py-1.5 text-xs font-bold text-slate-600 hover:text-slate-900 bg-slate-200/60 hover:bg-slate-300 rounded-lg transition-colors shrink-0 ml-1 cursor-pointer"
-            title="Añadir nuevo paciente"
+            title="Añadir nuevo usuario"
           >
             +
           </button>
@@ -773,14 +895,169 @@ export const PatientProgressSheet: React.FC<PatientProgressSheetProps> = ({
                 </div>
               </div>
 
+              {/* CIERRE ESTRUCTURADO DE SESIÓN -> ALIMENTA PAUTA SEMANAL ADAPTATIVA */}
+              <div className="p-4 bg-emerald-50/70 border border-emerald-200 rounded-2xl space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="font-black text-emerald-950 text-xs uppercase tracking-wider block">
+                      Cierre de Sesión: Objetivos y Desempeño por Área (Pauta Semanal Adaptativa)
+                    </span>
+                    <span className="text-[11px] text-emerald-800">
+                      Lo que marques aquí ajusta automáticamente las próximas actividades para el hogar (máx. 5).
+                    </span>
+                  </div>
+                </div>
+
+                {/* Objetivos trabajados */}
+                <div className="space-y-1.5">
+                  <label className="font-bold text-slate-700 text-[11px] block">
+                    Objetivos trabajados hoy (selecciona o escribe):
+                  </label>
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      value={formCustomGoal}
+                      onChange={e => setFormCustomGoal(e.target.value)}
+                      placeholder="Ej. Mantener apoyo en un pie 4 seg / Pinza fina con tapas..."
+                      className="flex-1 px-2.5 py-1.5 bg-white border border-emerald-300 rounded-lg text-xs outline-hidden"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!formCustomGoal.trim()) return;
+                        setFormWorkedGoals(prev => Array.from(new Set([...prev, formCustomGoal.trim()])));
+                        setFormCustomGoal('');
+                      }}
+                      className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-lg text-[11px] cursor-pointer"
+                    >
+                      + Objetivo
+                    </button>
+                  </div>
+                  {formWorkedGoals.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {formWorkedGoals.map((g, gi) => (
+                        <span
+                          key={gi}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 bg-white border border-emerald-300 text-emerald-900 rounded-full text-[11px] font-semibold"
+                        >
+                          <span>{g}</span>
+                          <button
+                            type="button"
+                            onClick={() => setFormWorkedGoals(prev => prev.filter((_, idx) => idx !== gi))}
+                            className="text-rose-500 font-bold ml-0.5 cursor-pointer"
+                          >
+                            ×
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Selección de áreas (máx 5) + desempeño Mejoró / Se mantuvo / Retrocedió */}
+                <div className="space-y-2">
+                  <label className="font-bold text-slate-700 text-[11px] block">
+                    Áreas trabajadas hoy (toca para activar/desactivar, máx. 5) y desempeño:
+                  </label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {CLINICAL_WORK_AREAS.map(area => {
+                      const active = formAreaOutcomes.some(a => a.area === area);
+                      return (
+                        <button
+                          key={area}
+                          type="button"
+                          onClick={() => toggleAreaOutcome(area)}
+                          className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border cursor-pointer transition-colors ${
+                            active
+                              ? 'bg-emerald-700 text-white border-emerald-700'
+                              : 'bg-white text-slate-700 border-slate-300 hover:bg-emerald-50'
+                          }`}
+                        >
+                          {active ? '✓ ' : '+ '}
+                          {area}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {formAreaOutcomes.length > 0 && (
+                    <div className="space-y-2 pt-1">
+                      {formAreaOutcomes.map(item => (
+                        <div
+                          key={item.area}
+                          className="p-2.5 bg-white border border-emerald-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                        >
+                          <div className="flex-1 min-w-0">
+                            <span className="font-bold text-slate-800 block truncate text-[11px]">{item.area}</span>
+                            <input
+                              type="text"
+                              value={item.observation || ''}
+                              onChange={e => updateAreaObservation(item.area, e.target.value)}
+                              placeholder="Observación breve de esta área (opcional)"
+                              className="w-full mt-1 px-2 py-1 text-[11px] bg-slate-50 border border-slate-200 rounded-md outline-hidden"
+                            />
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            {(['Mejoró', 'Se mantuvo', 'Retrocedió'] as SessionPerformanceRating[]).map(rating => (
+                              <button
+                                key={rating}
+                                type="button"
+                                onClick={() => updateAreaPerformance(item.area, rating)}
+                                className={`px-2 py-1 rounded-lg text-[10px] font-black border cursor-pointer transition-colors ${
+                                  (item.rating || (item as unknown as { performance?: SessionPerformanceRating }).performance) === rating
+                                    ? rating === 'Mejoró'
+                                      ? 'bg-emerald-600 text-white border-emerald-600'
+                                      : rating === 'Retrocedió'
+                                      ? 'bg-rose-600 text-white border-rose-600'
+                                      : 'bg-amber-400 text-slate-950 border-amber-400'
+                                    : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                                }`}
+                              >
+                                {rating}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <label className="font-bold text-slate-700 text-[11px] block mb-1">
+                    Observaciones de cierre para adaptar la Pauta Semanal:
+                  </label>
+                  <input
+                    type="text"
+                    value={formSessionObservations}
+                    onChange={e => setFormSessionObservations(e.target.value)}
+                    placeholder="Ej. Disfrutó el circuito de almohadones; cansancio leve en prono hacia el final."
+                    className="w-full px-2.5 py-1.5 bg-white border border-emerald-300 rounded-lg text-xs outline-hidden"
+                  />
+                </div>
+              </div>
+
               {/* Form buttons */}
-              <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-100">
+              <div className="flex flex-wrap items-center justify-end gap-2.5 pt-3 border-t border-slate-100">
                 <button
                   type="button"
                   onClick={() => setShowAddModal(false)}
-                  className="px-4 py-2 font-semibold text-slate-600 hover:text-slate-800"
+                  className="px-4 py-2 font-semibold text-slate-600 hover:text-slate-800 cursor-pointer"
                 >
                   Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const editingId = editingNote?.id;
+                    if (persistCurrentModalNote()) {
+                      handleOpenWeeklyPracticeModal(editingId);
+                    }
+                  }}
+                  className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl shadow-xs cursor-pointer flex items-center gap-1.5"
+                >
+                  <Phone className="w-3.5 h-3.5" />
+                  <span>Guardar y Abrir Pauta Semanal (WhatsApp)</span>
                 </button>
                 <button
                   type="submit"
@@ -804,6 +1081,8 @@ export const PatientProgressSheet: React.FC<PatientProgressSheetProps> = ({
           evaluations={evaluationsData ? evaluationsData[currentPatient.id] : undefined}
           progressNotes={progressNotes}
           selectedNoteId={selectedNoteIdForPractice}
+          adaptivePlans={adaptiveWeeklyPlans}
+          onSaveAdaptivePlan={onSaveAdaptivePlan}
           clinicianName={clinicianName}
           clinicianSpecialty={clinicianSpecialty}
           clinicianInstitution={clinicianInstitution}

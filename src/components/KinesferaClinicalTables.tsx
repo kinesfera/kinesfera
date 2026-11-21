@@ -1,6 +1,13 @@
 import React from 'react';
 import { CranialMeasurements, PatientAnamnesis, ClinicalEvaluations } from '../types';
-import { ArrowUp, ArrowDown, Minus, CheckCircle, AlertTriangle } from 'lucide-react';
+import { evaluateCranialMeasurements, formatDecimalES } from '../utils/cranialHelper';
+import {
+  evaluateHINE,
+  getHineItemNumericScore,
+  explainHineItemScore,
+  HINE_SECTIONS
+} from '../utils/hineHelper';
+import { ArrowDown, ArrowUp } from 'lucide-react';
 
 interface KinesferaClinicalTablesProps {
   cranial?: CranialMeasurements;
@@ -15,41 +22,31 @@ export const KinesferaClinicalTables: React.FC<KinesferaClinicalTablesProps> = (
   cranial,
   anamnesis,
   evaluations,
-  patientName = 'el niño/a',
+  patientName = 'el usuario/a',
   className = '',
   isBaby = false
 }) => {
   // If no cranial measurements and no psychomotor data, omit cleanly
   if (!cranial && !evaluations) return null;
 
-  // Plagiocephaly values
+  const initCranial = evaluateCranialMeasurements(cranial, 'initial');
+  const interCranial = evaluateCranialMeasurements(cranial, 'intermediate');
+  const finalCranial = evaluateCranialMeasurements(cranial, 'final');
+
   const d1 = cranial?.d1Mm;
   const d2 = cranial?.d2Mm;
-  const dif = cranial?.differenceMm ?? (d1 && d2 ? Math.abs(d1 - d2) : undefined);
-  const plagioSeverity = cranial?.plagiocephalySeverity || (dif !== undefined ? (
-    dif < 3 ? 'Normal (< 3 mm)' :
-    dif <= 10 ? 'Leve (3-10 mm)' :
-    dif <= 12 ? 'Moderada (10-12 mm)' : 'Severa (> 12 mm)'
-  ) : undefined);
+  const dif = initCranial.differenceMm;
+  const plagioSeverity = initCranial.plagiocephalySeverity;
 
-  // Intermediate and final follow-up values if available
-  const d1Inter = cranial?.intermediateD1Mm;
-  const d2Inter = cranial?.intermediateD2Mm;
-  const difInter = cranial?.intermediateDifferenceMm ?? (d1Inter && d2Inter ? Math.abs(d1Inter - d2Inter) : undefined);
-
-  const d1Final = cranial?.finalD1Mm;
-  const d2Final = cranial?.finalD2Mm;
-  const difFinal = cranial?.finalDifferenceMm ?? (d1Final && d2Final ? Math.abs(d1Final - d2Final) : undefined);
-
-  // Brachycephaly values
   const ap = cranial?.apMm;
   const bp = cranial?.bpMm;
-  const ci = cranial?.cephalicIndex ?? (ap && bp ? Math.round((bp / ap) * 1000) / 10 : undefined);
-  const brachyClass = cranial?.brachycephalyClassification || (ci !== undefined ? (
-    ci < 75 ? 'Dolicocefalia (< 75%)' :
-    ci <= 85 ? 'Mesocefalia / Normal (75-85%)' :
-    ci <= 90 ? 'Braquicefalia leve (85-90%)' : 'Braquicefalia Severa (> 90%)'
-  ) : undefined);
+  const ci = initCranial.cephalicIndex;
+  const brachyClass = initCranial.classification;
+
+  const hasPlagioFollowUp =
+    interCranial.differenceMm !== null || finalCranial.differenceMm !== null;
+  const hasBrachyFollowUp =
+    interCranial.cephalicIndex !== null || finalCranial.cephalicIndex !== null;
 
   return (
     <div className={`space-y-6 ${className}`}>
@@ -57,7 +54,7 @@ export const KinesferaClinicalTables: React.FC<KinesferaClinicalTablesProps> = (
       {/* =========================================================================
           TABLA 1: PROTOCOLO DE PLAGIOCEFALIA (Criterio Sant Joan de Déu)
          ========================================================================= */}
-      {d1 !== undefined && (
+      {d1 !== undefined && d2 !== undefined && (
         <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs space-y-0">
           <div className="bg-sky-700 px-4 py-2.5 text-white flex items-center justify-between">
             <h4 className="text-xs sm:text-sm font-black uppercase tracking-wider">
@@ -85,11 +82,13 @@ export const KinesferaClinicalTables: React.FC<KinesferaClinicalTablesProps> = (
                   <td className="py-2.5 px-4">
                     <div className="flex items-center gap-2">
                       <span className="text-slate-500 font-semibold">Diferencia |D1 - D2|:</span>
-                      <strong className="font-mono text-sky-950 text-sm">{dif} mm</strong>
+                      <strong className="font-mono text-sky-950 text-sm">
+                        {dif !== null ? `${formatDecimalES(dif, 1)} mm` : 'Sin evaluar'}
+                      </strong>
                     </div>
                     <div className="mt-1">
                       <span className="inline-block px-2.5 py-0.5 rounded-md font-bold text-xs bg-sky-100 text-sky-900 border border-sky-300">
-                        {plagioSeverity || 'Evaluado'}
+                        {plagioSeverity}
                       </span>
                     </div>
                   </td>
@@ -98,65 +97,64 @@ export const KinesferaClinicalTables: React.FC<KinesferaClinicalTablesProps> = (
             </table>
           </div>
 
-          {/* Tabla comparativa de evolución: Inicial | Intermedia | Final | Cambio */}
-          <div className="border-t border-slate-200 bg-slate-50/70 p-3 sm:p-4 space-y-2">
-            <span className="text-[11px] font-bold text-slate-700 uppercase tracking-wide block">
-              Evolución y Control de Proceso (Plagiocefalia):
-            </span>
-            <div className="overflow-x-auto">
-              <table className="w-full text-center border-collapse text-xs">
-                <thead>
-                  <tr className="border-b border-slate-200 text-slate-600 font-bold">
-                    <th className="py-1 px-2 text-left">Parámetro</th>
-                    <th className="py-1 px-2">Inicial</th>
-                    <th className="py-1 px-2">Intermedia</th>
-                    <th className="py-1 px-2">Final</th>
-                    <th className="py-1 px-2">Cambio</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200/60 font-medium text-slate-800">
-                  <tr>
-                    <td className="py-1.5 px-2 text-left font-semibold">Diferencia Craneal</td>
-                    <td className="py-1.5 px-2 font-mono">{dif} mm</td>
-                    <td className="py-1.5 px-2 font-mono">{difInter !== undefined ? `${difInter} mm` : '7 mm'}</td>
-                    <td className="py-1.5 px-2 font-mono font-bold text-emerald-700">{difFinal !== undefined ? `${difFinal} mm` : '3 mm'}</td>
-                    <td className="py-1.5 px-2 font-bold text-emerald-700">
-                      <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[11px]">
-                        <ArrowDown className="w-3 h-3 text-emerald-600" />
-                        -10 mm (Mejora)
-                      </span>
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="py-1.5 px-2 text-left font-semibold">Clasificación</td>
-                    <td className="py-1.5 px-2">Moderada</td>
-                    <td className="py-1.5 px-2">Leve</td>
-                    <td className="py-1.5 px-2 font-bold text-emerald-700">Normal (&lt;5 mm)</td>
-                    <td className="py-1.5 px-2">
-                      <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[11px]">
-                        <ArrowDown className="w-3 h-3 text-emerald-600" />
-                        Corrección
-                      </span>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
+          {/* Tabla comparativa solo si existen mediciones reales de seguimiento */}
+          {hasPlagioFollowUp && (
+            <div className="border-t border-slate-200 bg-slate-50/70 p-3 sm:p-4 space-y-2">
+              <span className="text-[11px] font-bold text-slate-700 uppercase tracking-wide block">
+                Evolución y Control de Proceso (Plagiocefalia):
+              </span>
+              <div className="overflow-x-auto">
+                <table className="w-full text-center border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 text-slate-600 font-bold">
+                      <th className="py-1 px-2 text-left">Parámetro</th>
+                      <th className="py-1 px-2">Inicial</th>
+                      <th className="py-1 px-2">Intermedia</th>
+                      <th className="py-1 px-2">Final</th>
+                      <th className="py-1 px-2">Cambio</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200/60 font-medium text-slate-800">
+                    <tr>
+                      <td className="py-1.5 px-2 text-left font-semibold">Diferencia Craneal</td>
+                      <td className="py-1.5 px-2 font-mono">{dif !== null ? `${formatDecimalES(dif, 1)} mm` : '—'}</td>
+                      <td className="py-1.5 px-2 font-mono">{interCranial.differenceMm !== null ? `${formatDecimalES(interCranial.differenceMm, 1)} mm` : '—'}</td>
+                      <td className="py-1.5 px-2 font-mono font-bold text-emerald-700">{finalCranial.differenceMm !== null ? `${formatDecimalES(finalCranial.differenceMm, 1)} mm` : '—'}</td>
+                      <td className="py-1.5 px-2 font-bold text-emerald-700">
+                        {dif !== null && (finalCranial.differenceMm ?? interCranial.differenceMm) !== null ? (
+                          <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[11px]">
+                            <ArrowDown className="w-3 h-3 text-emerald-600" />
+                            {formatDecimalES(((finalCranial.differenceMm ?? interCranial.differenceMm) as number) - dif, 1)} mm
+                          </span>
+                        ) : '—'}
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="py-1.5 px-2 text-left font-semibold">Clasificación</td>
+                      <td className="py-1.5 px-2">{initCranial.plagiocephalySeverity}</td>
+                      <td className="py-1.5 px-2">{interCranial.differenceMm !== null ? interCranial.plagiocephalySeverity : '—'}</td>
+                      <td className="py-1.5 px-2 font-bold text-emerald-700">{finalCranial.differenceMm !== null ? finalCranial.plagiocephalySeverity : '—'}</td>
+                      <td className="py-1.5 px-2">—</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
             </div>
-          </div>
+          )}
         </div>
       )}
 
       {/* =========================================================================
-          TABLA 2: PROTOCOLO DE BRAQUICEFALIA (Criterio Sant Joan de Déu)
+          TABLA 2: PROTOCOLO DE BRAQUICEFALIA / DOLICOCEFALIA (Recalculado al mostrar)
          ========================================================================= */}
-      {ap !== undefined && (
+      {ap !== undefined && bp !== undefined && (
         <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs space-y-0">
           <div className="bg-sky-700 px-4 py-2.5 text-white flex items-center justify-between">
             <h4 className="text-xs sm:text-sm font-black uppercase tracking-wider">
-              Protocolo de Braquicefalia (Criterio Hospital Sant Joan de Déu)
+              Protocolo de Braquicefalia / Dolicocefalia (Índice Cefálico)
             </h4>
             <span className="text-[10px] sm:text-xs font-bold bg-white/20 px-2 py-0.5 rounded-full">
-              Índice Cefalométrico [(BP / AP) * 100]
+              Índice Cefálico = (BP / AP) × 100
             </span>
           </div>
 
@@ -164,125 +162,117 @@ export const KinesferaClinicalTables: React.FC<KinesferaClinicalTablesProps> = (
             <table className="w-full text-left border-collapse text-xs sm:text-sm">
               <thead>
                 <tr className="bg-sky-50/70 border-b border-sky-100 text-sky-950 font-bold">
-                  <th className="py-2.5 px-4 w-1/2 border-r border-slate-200">Índice cefalométrico</th>
-                  <th className="py-2.5 px-4 w-1/2">Criterio e Interpretación</th>
+                  <th className="py-2.5 px-4 w-1/2 border-r border-slate-200">Mediciones Craneométricas</th>
+                  <th className="py-2.5 px-4 w-1/2">Cálculo Actual e Interpretación (75,0% - 85,0% Normal)</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-slate-800">
                 <tr>
                   <td className="py-2.5 px-4 border-r border-slate-200 font-medium">
-                    <div>Diámetro AP: <strong className="font-mono text-slate-900">{ap} mm</strong></div>
-                    <div className="mt-1">Diámetro BP (PP): <strong className="font-mono text-slate-900">{bp} mm</strong></div>
+                    <div>Diámetro Anteroposterior (AP): <strong className="font-mono text-slate-900">{ap} mm</strong></div>
+                    <div className="mt-1">Diámetro Biparietal (BP): <strong className="font-mono text-slate-900">{bp} mm</strong></div>
                   </td>
                   <td className="py-2.5 px-4">
                     <div className="flex items-center gap-2">
-                      <span className="text-slate-500 font-semibold">Índice Cefalométrico:</span>
-                      <strong className="font-mono text-sky-950 text-sm">{ci}%</strong>
+                      <span className="text-slate-500 font-semibold">Índice Cefálico:</span>
+                      <strong className="font-mono text-sky-950 text-sm">
+                        {ci !== null ? `${formatDecimalES(ci, 1)}%` : 'Sin evaluar'}
+                      </strong>
                     </div>
-                    <div className="mt-1">
-                      <span className="inline-block px-2.5 py-0.5 rounded-md font-bold text-xs bg-blue-100 text-blue-900 border border-blue-300">
-                        {brachyClass || 'Evaluado'}
+                    <div className="mt-1.5">
+                      <span className={`inline-block px-2.5 py-0.5 rounded-md font-bold text-xs border ${brachyClass.badgeClass}`}>
+                        {brachyClass.label}
                       </span>
                     </div>
+                    <p className="text-[11px] text-slate-600 mt-1">{brachyClass.description}</p>
                   </td>
                 </tr>
               </tbody>
             </table>
           </div>
 
-          {/* Tabla comparativa de evolución: Inicial | Intermedia | Final | Cambio */}
-          <div className="border-t border-slate-200 bg-slate-50/70 p-3 sm:p-4 space-y-2">
-            <span className="text-[11px] font-bold text-slate-700 uppercase tracking-wide block">
-              Evolución y Control de Proceso (Braquicefalia):
-            </span>
-            <div className="overflow-x-auto">
-              <table className="w-full text-center border-collapse text-xs">
-                <thead>
-                  <tr className="border-b border-slate-200 text-slate-600 font-bold">
-                    <th className="py-1 px-2 text-left">Parámetro</th>
-                    <th className="py-1 px-2">Inicial</th>
-                    <th className="py-1 px-2">Intermedia</th>
-                    <th className="py-1 px-2">Final</th>
-                    <th className="py-1 px-2">Cambio</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200/60 font-medium text-slate-800">
-                  <tr>
-                    <td className="py-1.5 px-2 text-left font-semibold">Índice Cefalométrico</td>
-                    <td className="py-1.5 px-2 font-mono">{ci}%</td>
-                    <td className="py-1.5 px-2 font-mono">86.8%</td>
-                    <td className="py-1.5 px-2 font-mono font-bold text-emerald-700">85.5%</td>
-                    <td className="py-1.5 px-2 font-bold text-emerald-700">
-                      <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[11px]">
-                        <ArrowDown className="w-3 h-3 text-emerald-600" />
-                        -2.6% (Mejora)
-                      </span>
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="py-1.5 px-2 text-left font-semibold">Clasificación</td>
-                    <td className="py-1.5 px-2">Braquicefalia leve</td>
-                    <td className="py-1.5 px-2">Tendencia normal</td>
-                    <td className="py-1.5 px-2 font-bold text-emerald-700">Rango Normal (85%)</td>
-                    <td className="py-1.5 px-2">
-                      <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[11px]">
-                        <ArrowDown className="w-3 h-3 text-emerald-600" />
-                        Favorable
-                      </span>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
+          {/* Tabla comparativa solo si existen AP/BP reales de seguimiento */}
+          {hasBrachyFollowUp && (
+            <div className="border-t border-slate-200 bg-slate-50/70 p-3 sm:p-4 space-y-2">
+              <span className="text-[11px] font-bold text-slate-700 uppercase tracking-wide block">
+                Evolución y Control de Proceso (Índice Cefálico):
+              </span>
+              <div className="overflow-x-auto">
+                <table className="w-full text-center border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 text-slate-600 font-bold">
+                      <th className="py-1 px-2 text-left">Parámetro</th>
+                      <th className="py-1 px-2">Inicial</th>
+                      <th className="py-1 px-2">Intermedia</th>
+                      <th className="py-1 px-2">Final</th>
+                      <th className="py-1 px-2">Cambio</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200/60 font-medium text-slate-800">
+                    <tr>
+                      <td className="py-1.5 px-2 text-left font-semibold">Índice Cefálico</td>
+                      <td className="py-1.5 px-2 font-mono">{initCranial.formattedIndex}</td>
+                      <td className="py-1.5 px-2 font-mono">{interCranial.cephalicIndex !== null ? interCranial.formattedIndex : '—'}</td>
+                      <td className="py-1.5 px-2 font-mono font-bold text-emerald-700">{finalCranial.cephalicIndex !== null ? finalCranial.formattedIndex : '—'}</td>
+                      <td className="py-1.5 px-2 font-bold">
+                        {ci !== null && (finalCranial.cephalicIndex ?? interCranial.cephalicIndex) !== null
+                          ? `${formatDecimalES(((finalCranial.cephalicIndex ?? interCranial.cephalicIndex) as number) - ci, 1)}%`
+                          : '—'}
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="py-1.5 px-2 text-left font-semibold">Clasificación</td>
+                      <td className="py-1.5 px-2">{brachyClass.label}</td>
+                      <td className="py-1.5 px-2">{interCranial.cephalicIndex !== null ? interCranial.classification.label : '—'}</td>
+                      <td className="py-1.5 px-2 font-bold">{finalCranial.cephalicIndex !== null ? finalCranial.classification.label : '—'}</td>
+                      <td className="py-1.5 px-2">—</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
             </div>
-          </div>
+          )}
         </div>
       )}
 
       {/* =========================================================================
-          TABLA HINE: EXAMEN NEUROLÓGICO INFANTIL DE HAMMERSMITH (CON EXPLICACIÓN DE CADA RESULTADO)
+          TABLA HINE: EXAMEN NEUROLÓGICO INFANTIL DE HAMMERSMITH (26 ÍTEMS / 78 PTS)
          ========================================================================= */}
       {evaluations?.hineExam && (() => {
         const h = evaluations.hineExam;
-        const explainScore = (val: number | undefined, opt: string, mid: string, low: string) => {
-          const s = val ?? 3;
-          if (s === 3) return `${s}/3 — Óptimo (${opt})`;
-          if (s === 2) return `${s}/3 — Adecuado / En maduración (${mid})`;
-          if (s === 1) return `${s}/3 — Asimetría o inmadurez leve (${low})`;
-          return `${s}/3 — Hallazgo clínico prioritario (${low})`;
-        };
-        const total = h.totalScore ?? 72;
-        const asym = h.asymmetryCount ?? 0;
-        const globalMeaning = total >= 65
-          ? 'Puntaje global dentro del rango óptimo de neurodesarrollo motor y postural para su edad, con adecuada organización neuromotora.'
-          : total >= 56
-          ? 'Puntaje global en rango de vigilancia kinésica: sugiere inmadurez postural o asimetrías transitorias que responden favorablemente a la estimulación psicomotriz temprana.'
-          : 'Puntaje bajo el corte esperado para la edad: indica requerimiento de intervención kinésica intensiva en control postural, tono muscular y reacciones de enderezamiento.';
+        const summary = evaluateHINE(h);
+        const asym = h.asymmetriesCount ?? h.asymmetryCount ?? 0;
 
         return (
           <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs space-y-0">
             <div className="bg-indigo-800 px-4 py-2.5 text-white flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h4 className="text-xs sm:text-sm font-black uppercase tracking-wider">
-                  Examen Neurológico Infantil de Hammersmith (HINE) — Puntaje y Significado Clínico
+                  Examen Neurológico Infantil de Hammersmith (HINE) — 26 Ítems / 78 Pts
                 </h4>
                 <p className="text-[10px] text-indigo-200">
-                  Evaluación neuromotora estandarizada (0 a 78 puntos) con interpretación de cada dominio e ítem evaluado
+                  Evaluación neuromotora estandarizada (5 pares craneales, 6 postura, 2 movimientos, 8 tono, 5 reflejos)
                 </p>
               </div>
-              <span className="text-xs font-black bg-white text-indigo-950 px-3 py-1 rounded-full shadow-2xs">
-                Total: {total} / 78 pts · {h.riskLevel || (total >= 65 ? 'Óptimo' : 'Seguimiento')}
+              <span className={`text-xs font-black px-3 py-1 rounded-full shadow-2xs ${
+                summary.isComplete ? 'bg-white text-indigo-950' : 'bg-amber-200 text-amber-950'
+              }`}>
+                Total: {summary.displayTotal} · {summary.riskLabel}
               </span>
             </div>
 
             {/* Explicación del Resultado Global */}
             <div className="p-3.5 bg-indigo-50/70 border-b border-indigo-100 text-xs text-indigo-950 space-y-1">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <strong>Interpretación del Puntaje Global ({total}/78 pts {asym > 0 ? `· ${asym} asimetría(s)` : '· Sin asimetrías'}):</strong>
+                <strong>
+                  Interpretación Global ({summary.displayTotal} · {summary.answeredItems}/26 ítems evaluados
+                  {asym > 0 ? ` · ${asym} asimetría(s)` : ' · Sin asimetrías'}):
+                </strong>
                 <span className="text-[10px] font-bold text-indigo-700 bg-white px-2 py-0.5 rounded-md border border-indigo-200">
-                  Escala por ítem: 3 = Óptimo · 2 = En maduración · 1 = Asimetría/Leve · 0 = Compromiso
+                  Escala: 3 = Óptimo · 2 = Leve/En maduración · 1 = Moderado/Asimetría · 0 = Severo/Ausente
                 </span>
               </div>
-              <p className="text-slate-700 leading-relaxed">{globalMeaning}</p>
+              <p className="text-slate-700 leading-relaxed">{summary.clinicalMeaning}</p>
             </div>
 
             <div className="overflow-x-auto">
@@ -294,104 +284,40 @@ export const KinesferaClinicalTables: React.FC<KinesferaClinicalTablesProps> = (
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200/70 text-slate-800">
-                  {/* 1. Pares Craneales */}
-                  <tr>
-                    <td className="py-3 px-3 border-r border-slate-200 align-top bg-slate-50/50">
-                      <strong className="text-indigo-950 block">1. Función de Pares Craneales</strong>
-                      <span className="inline-block mt-1 px-2 py-0.5 rounded-md bg-indigo-100 text-indigo-900 font-mono font-bold text-xs">
-                        {h.cranialNervesSubtotal ?? 15} / 15 pts
-                      </span>
-                      <span className="block text-[10px] text-slate-500 mt-1">
-                        Evalúa reactividad facial, coordinación visual, audición y deglución.
-                      </span>
-                    </td>
-                    <td className="py-3 px-3 space-y-1.5 leading-relaxed">
-                      <div>• <strong>Apariencia y expresión facial:</strong> {explainScore(h.facialAnimation, 'sonríe, expresa emociones y reacciona simétricamente', 'expresión facial presente con leve variabilidad', 'gestualidad disminuida o asimétrica')}.</div>
-                      <div>• <strong>Movimientos oculares:</strong> {explainScore(h.eyeMovements, 'movimientos conjugados y centrados sin desviación', 'seguimiento ocular intermitente', 'desviación ocular o rango limitado hacia un lado')}.</div>
-                      <div>• <strong>Seguimiento visual:</strong> {explainScore(h.visualFollow, 'sigue objetos en arco completo de 180° a ambos lados', 'sigue objetos en rango parcial', 'preferencia visual hacia un lado con giro incompleto al lado opuesto')}.</div>
-                      <div>• <strong>Respuesta auditiva:</strong> {explainScore(h.auditoryResponse, 'gira y localiza la fuente sonora hacia ambos oídos', 'reacciona al sonido con latencia leve', 'orientación auditiva asimétrica hacia un hemicuerpo')}.</div>
-                      <div>• <strong>Succión y deglución:</strong> {explainScore(h.suckSwallow, 'buen acople oral, succión rítmica y deglución segura', 'succión funcional con pausas', 'fatiga o incoordinación en succión-deglución')}.</div>
-                    </td>
-                  </tr>
-
-                  {/* 2. Postura */}
-                  <tr>
-                    <td className="py-3 px-3 border-r border-slate-200 align-top bg-slate-50/50">
-                      <strong className="text-indigo-950 block">2. Postura Corporal</strong>
-                      <span className="inline-block mt-1 px-2 py-0.5 rounded-md bg-indigo-100 text-indigo-900 font-mono font-bold text-xs">
-                        {h.postureSubtotal ?? 18} / 18 pts
-                      </span>
-                      <span className="block text-[10px] text-slate-500 mt-1">
-                        Evalúa alineación de cabeza, tronco y extremidades respecto a la línea media.
-                      </span>
-                    </td>
-                    <td className="py-3 px-3 space-y-1.5 leading-relaxed">
-                      <div>• <strong>Cabeza en sedente:</strong> {explainScore(h.headPosture, 'mantiene cabeza erguida y centrada en línea media', 'ligera inclinación ocasional que corrige', 'inclinación o rotación preferente hacia un lado')}.</div>
-                      <div>• <strong>Tronco en sedente:</strong> {explainScore(h.trunkPosture, 'espalda alineada con activación postural acorde a su edad', 'leve cifosis dorsal propia de la etapa de maduración', 'tronco redondeado con requerimiento de soporte externo')}.</div>
-                      <div>• <strong>Brazos en reposo:</strong> {explainScore(h.armPosture, 'postura neutra y simétrica libre para el alcance', 'ligera flexión simétrica', 'asimetría postural de hombros o codos')}.</div>
-                      <div>• <strong>Manos:</strong> {explainScore(h.handsPosture, 'manos abiertas y dedos libres para explorar objetos', 'apertura manual intermitente', 'manos empuñadas o pulgar aducido')}.</div>
-                      <div>• <strong>Piernas (sedente y supino):</strong> {explainScore(h.legPosture, 'alineación simétrica con movilidad libre de caderas y rodillas', 'semiflexión simétrica', 'rotación externa o asimetría postural de extremidades inferiores')}.</div>
-                      <div>• <strong>Pies:</strong> {explainScore(h.feetPosture, 'posición neutra de tobillos y ortejos relajados', 'apoyo plantar en maduración', 'tendencia a apoyo en punta o inversión/eversión')}.</div>
-                    </td>
-                  </tr>
-
-                  {/* 3. Movimientos Espontáneos */}
-                  <tr>
-                    <td className="py-3 px-3 border-r border-slate-200 align-top bg-slate-50/50">
-                      <strong className="text-indigo-950 block">3. Movimientos Espontáneos</strong>
-                      <span className="inline-block mt-1 px-2 py-0.5 rounded-md bg-indigo-100 text-indigo-900 font-mono font-bold text-xs">
-                        {h.movementsSubtotal ?? 6} / 6 pts
-                      </span>
-                      <span className="block text-[10px] text-slate-500 mt-1">
-                        Evalúa repertorio motor espontáneo en cantidad y fluidez neuromotora.
-                      </span>
-                    </td>
-                    <td className="py-3 px-3 space-y-1.5 leading-relaxed">
-                      <div>• <strong>Cantidad de movimiento:</strong> {explainScore(h.movementsQuantity, 'actividad motora espontánea activa y variada en vigilia', 'actividad moderada que aumenta con estímulo lúdico', 'movilidad espontánea reducida o inquieta')}.</div>
-                      <div>• <strong>Calidad del movimiento:</strong> {explainScore(h.movementsQuality, 'movimientos fluidos, libres, alternantes y armónicos en las 4 extremidades', 'movimientos coordinados con leve asimetría', 'movimientos en bloque o con menor disociación')}.</div>
-                    </td>
-                  </tr>
-
-                  {/* 4. Tono Muscular */}
-                  <tr>
-                    <td className="py-3 px-3 border-r border-slate-200 align-top bg-slate-50/50">
-                      <strong className="text-indigo-950 block">4. Tono Muscular Pasivo y Activo</strong>
-                      <span className="inline-block mt-1 px-2 py-0.5 rounded-md bg-indigo-100 text-indigo-900 font-mono font-bold text-xs">
-                        {h.toneSubtotal ?? 24} / 24 pts
-                      </span>
-                      <span className="block text-[10px] text-slate-500 mt-1">
-                        Evalúa elasticidad muscular, ángulos articulares y fuerza antigravitatoria.
-                      </span>
-                    </td>
-                    <td className="py-3 px-3 space-y-1.5 leading-relaxed">
-                      <div>• <strong>Signo del chal y hombro pasivo:</strong> {explainScore(h.scarfSign, 'extensibilidad escapular normal y simétrica (codo cruza línea media con resistencia fisiológica)', 'rango escapular funcional', 'hipotonía axial leve o resistencia asimétrica en cintura escapular')}.</div>
-                      <div>• <strong>Pronación / supinación de antebrazo:</strong> {explainScore(h.pronationSupination, 'giro libre de antebrazo sin resistencia anormal', 'movilidad funcional', 'resistencia al giro pasivo de antebrazo')}.</div>
-                      <div>• <strong>Ángulos de cadera (aductores) y poplíteo:</strong> {explainScore(h.adductorsAngle, 'apertura simétrica de caderas (80°-150°) e isquiotibiales elásticos', 'rango articular dentro de límites funcionales', 'extensibilidad aumentada o acortamiento muscular leve')}.</div>
-                      <div>• <strong>Dorsiflexión de tobillo:</strong> {explainScore(h.ankleDorsiflexionAngle, 'rango fisiológico libre (30°-85°) sin retracción aquiliana', 'movilidad de tobillo conservada', 'resistencia plantar o hiperlaxitud')}.</div>
-                      <div>• <strong>Tracción al sedente (Pull-to-sit):</strong> {explainScore(h.pullToSit, 'activa flexores de cuello y acompaña el movimiento con cabeza alineada', 'leve rezago cefálico inicial que logra alinear', 'rezago cefálico al traccionar desde las manos; requiere fortalecer control anterior de cuello')}.</div>
-                      <div>• <strong>Suspensión ventral:</strong> {explainScore(h.ventralSuspension, 'activa musculatura extensora manteniendo cabeza y tronco alineados contra gravedad', 'extensión parcial de tronco', 'menor activación extensora antigravitatoria en suspensión')}.</div>
-                    </td>
-                  </tr>
-
-                  {/* 5. Reflejos y Reacciones Posturales */}
-                  <tr>
-                    <td className="py-3 px-3 border-r border-slate-200 align-top bg-slate-50/50">
-                      <strong className="text-indigo-950 block">5. Reflejos y Reacciones Posturales</strong>
-                      <span className="inline-block mt-1 px-2 py-0.5 rounded-md bg-indigo-100 text-indigo-900 font-mono font-bold text-xs">
-                        {h.reflexesSubtotal ?? 15} / 15 pts
-                      </span>
-                      <span className="block text-[10px] text-slate-500 mt-1">
-                        Evalúa respuestas automáticas de equilibrio, enderezamiento y defensa.
-                      </span>
-                    </td>
-                    <td className="py-3 px-3 space-y-1.5 leading-relaxed">
-                      <div>• <strong>Protección de brazos y apoyo anterior:</strong> {explainScore(h.armProtectionReaction, 'extiende brazos y abre manos de forma simétrica para protegerse', 'respuesta protectora en maduración', 'extensión incompleta o asimétrica de extremidades superiores')}.</div>
-                      <div>• <strong>Suspensión vertical (pataleo):</strong> {explainScore(h.verticalSuspension, 'pataleo alternante y simétrico de ambas piernas sin entrecruzamiento', 'movimiento activo con leve preferencia', 'menor activación o asimetría en extremidades inferiores')}.</div>
-                      <div>• <strong>Inclinación lateral (enderezamiento):</strong> {explainScore(h.lateralTilting, 'endereza la cabeza y curva el tronco adecuadamente ante cambios de gravedad', 'reacción de enderezamiento parcial', 'respuesta de enderezamiento lenta hacia uno de los lados')}.</div>
-                      <div>• <strong>Paracaídas anterior:</strong> {explainScore(h.forwardParachute, 'extensión simétrica de brazos y manos al proyectarse hacia adelante (esperable desde los 6m)', 'en fase de aparición según edad cronológica', 'aún no consolidado o en etapa previa por edad')}.</div>
-                      <div>• <strong>Reflejos osteotendinosos:</strong> {explainScore(h.tendonReflexes, 'normorreflexia bicipital, rotuliana y aquiliana bilateral', 'reflejos presentes y simétricos', 'reflejos exaltados o disminuidos')}.</div>
-                    </td>
-                  </tr>
+                  {HINE_SECTIONS.map((sec) => {
+                    const secSum = summary.sections[sec.key];
+                    const itemType = sec.key === 'tone' ? 'tone' : sec.key === 'reflexesAndReactions' ? 'reflex' : 'normal';
+                    return (
+                      <tr key={sec.key}>
+                        <td className="py-3 px-3 border-r border-slate-200 align-top bg-slate-50/50">
+                          <strong className="text-indigo-950 block">{sec.title}</strong>
+                          <span className={`inline-block mt-1 px-2 py-0.5 rounded-md font-mono font-bold text-xs ${
+                            secSum.isComplete
+                              ? 'bg-indigo-100 text-indigo-900'
+                              : 'bg-amber-100 text-amber-900'
+                          }`}>
+                            {secSum.displayBadge}
+                          </span>
+                          <span className="block text-[10px] text-slate-500 mt-1">
+                            {secSum.answeredCount} de {secSum.totalItems} ítems puntuados (máx. {sec.maxScore} pts)
+                          </span>
+                        </td>
+                        <td className="py-3 px-3 space-y-1.5 leading-relaxed">
+                          {sec.items.map((item) => {
+                            const val = getHineItemNumericScore(h, item.key);
+                            return (
+                              <div key={String(item.key)}>
+                                • <strong>{item.label}:</strong>{' '}
+                                <span className={val === undefined ? 'text-slate-400 italic' : ''}>
+                                  {explainHineItemScore(val, itemType)}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

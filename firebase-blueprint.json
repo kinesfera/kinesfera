@@ -37,6 +37,7 @@
         "credits": { "type": "number", "description": "Session credits" },
         "assignedExercise": { "type": "string", "description": "Assigned exercise" },
         "emergencyContact": { "type": "object", "description": "Emergency contact" },
+        "progressReportIntervalSessions": { "type": "number", "description": "Configured session interval for suggesting a progress report (default 10)" },
         "updatedAt": { "type": "string", "description": "Last updated" }
       },
       "required": ["id", "userId", "firstName"]
@@ -54,6 +55,8 @@
         "ageCategory": { "type": "string", "description": "Age category" },
         "caregiverName": { "type": "string", "description": "Caregiver name" },
         "caregiverPhone": { "type": "string", "description": "Caregiver phone" },
+        "caregiverAddress": { "type": "string", "description": "Caregiver address" },
+        "caregiverEmail": { "type": "string", "description": "Caregiver email address" },
         "schoolOrCenter": { "type": "string", "description": "School or center" },
         "educationalLevel": { "type": "string", "description": "Educational grade" },
         "pieSupport": { "type": "boolean", "description": "PIE program support" },
@@ -132,6 +135,7 @@
         "homeRecommendations": { "type": "string", "description": "Recommendations for home environment" },
         "schoolRecommendations": { "type": "string", "description": "Recommendations for school and PIE" },
         "homeAndSchoolRecommendations": { "type": "string", "description": "Combined home and school recommendations" },
+        "familyObservationRelation": { "type": "object", "description": "Editable comparison between family questionnaire report and clinical observation" },
         "updatedAt": { "type": "string", "description": "Last updated" }
       },
       "required": ["id", "userId", "patientId"]
@@ -152,6 +156,10 @@
         "paymentAmount": { "type": "number", "description": "Session payment amount" },
         "paymentDate": { "type": "string", "description": "Payment date" },
         "sessionNumber": { "type": "number", "description": "Sequential session number" },
+        "workedGoals": { "type": "array", "description": "Clinical goals worked during this session" },
+        "areaOutcomes": { "type": "array", "description": "Per-area performance rating (Mejoró / Se mantuvo / Retrocedió)" },
+        "sessionObservations": { "type": "string", "description": "Closing clinical observations for weekly home plan adaptation" },
+        "adaptivePlanId": { "type": "string", "description": "Linked adaptive weekly home plan ID" },
         "updatedAt": { "type": "string", "description": "Last updated" }
       },
       "required": ["id", "userId", "patientId", "notes"]
@@ -174,6 +182,7 @@
         "institution": { "type": "string", "description": "Institution" },
         "anamnesis": { "type": "object", "description": "Embedded anamnesis snapshot" },
         "evaluations": { "type": "object", "description": "Embedded evaluations snapshot" },
+        "familyObservationRelation": { "type": "object", "description": "Editable family report vs clinical observation comparison" },
         "createdAt": { "type": "string", "description": "Creation date" }
       },
       "required": ["id", "userId", "patientId"]
@@ -194,6 +203,93 @@
         "updatedAt": { "type": "string", "description": "Last updated" }
       },
       "required": ["id", "userId", "month"]
+    },
+    "HineEvaluation": {
+      "title": "HineEvaluation",
+      "description": "Hammersmith Infant Neurological Exam (26 items / 78 pts) saved per patient and evaluation date",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Composite record ID (patientId__date)" },
+        "patientId": { "type": "string", "description": "Patient ID" },
+        "evaluationDate": { "type": "string", "description": "Evaluation date (YYYY-MM-DD)" },
+        "hine": { "type": "object", "description": "Full 26-item HINE assessment payload" },
+        "isComplete": { "type": "boolean", "description": "True only when all 26 items are scored" },
+        "answeredItems": { "type": "number", "description": "Count of scored items (0-26)" },
+        "totalScore": { "type": "number", "description": "Global score out of 78 or null if incomplete" },
+        "updatedAt": { "type": "string", "description": "Last updated timestamp" }
+      },
+      "required": ["id", "patientId", "evaluationDate"]
+    },
+    "SPMEvaluation": {
+      "title": "SPMEvaluation",
+      "description": "Age-stratified SPM-2 evaluation saved per patient, form, context, and date",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Composite record ID" },
+        "patientId": { "type": "string", "description": "Patient ID" },
+        "ageCategory": { "type": "string", "description": "Age group form identifier" },
+        "formContext": { "type": "string", "description": "Hogar / Padres | Escuela / Aula | Autoinforme" },
+        "evaluationDate": { "type": "string", "description": "Evaluation date (YYYY-MM-DD)" },
+        "responses": { "type": "object", "description": "Item responses map" },
+        "scales": { "type": "object", "description": "Calculated scales scores" },
+        "updatedAt": { "type": "string", "description": "Last updated timestamp" }
+      },
+      "required": ["id", "patientId", "ageCategory", "evaluationDate"]
+    },
+    "LibraryFile": {
+      "title": "LibraryFile",
+      "description": "File metadata stored in Firestore linked to Firebase Storage object",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Document ID" },
+        "name": { "type": "string", "description": "Display name" },
+        "fileName": { "type": "string", "description": "Original filename" },
+        "downloadUrl": { "type": "string", "description": "Firebase Storage HTTPS download URL" },
+        "storagePath": { "type": "string", "description": "Firebase Storage object path" },
+        "fileSizeBytes": { "type": "number", "description": "File size in bytes" },
+        "uploadedAt": { "type": "string", "description": "Upload timestamp" }
+      },
+      "required": ["id", "name", "fileName", "downloadUrl"]
+    },
+    "ProgressReport": {
+      "title": "ProgressReport",
+      "description": "Periodic longitudinal progress report comparing initial, previous, and current registered clinical metrics",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Progress report ID" },
+        "userId": { "type": "string", "description": "Owner clinician user ID" },
+        "patientId": { "type": "string", "description": "Target user ID" },
+        "patientName": { "type": "string", "description": "User full name" },
+        "createdDate": { "type": "string", "description": "Creation date (YYYY-MM-DD)" },
+        "previousReportId": { "type": "string", "description": "ID of prior progress report if any" },
+        "sessionsCompleted": { "type": "number", "description": "Registered completed sessions" },
+        "attendancePercent": { "type": "number", "description": "Attendance percentage" },
+        "configuredIntervalSessions": { "type": "number", "description": "Configured interval in sessions" },
+        "tables": { "type": "array", "description": "Before/after comparison tables" },
+        "charts": { "type": "array", "description": "Up to 4 before/after SVG chart series" },
+        "narrative": { "type": "object", "description": "Editable parent-friendly narrative sections" },
+        "updatedAt": { "type": "string", "description": "Last updated timestamp" }
+      },
+      "required": ["id", "userId", "patientId", "createdDate"]
+    },
+    "AdaptiveWeeklyPlan": {
+      "title": "AdaptiveWeeklyPlan",
+      "description": "Adaptive weekly home practice plan generated from session outcomes and shareable via WhatsApp",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Adaptive plan ID" },
+        "userId": { "type": "string", "description": "Owner clinician user ID" },
+        "patientId": { "type": "string", "description": "Target user ID" },
+        "sourceProgressNoteId": { "type": "string", "description": "Source session note ID" },
+        "generatedDate": { "type": "string", "description": "Plan generation date" },
+        "weekNumber": { "type": "number", "description": "Week number" },
+        "workedGoals": { "type": "array", "description": "Worked goals in session" },
+        "areaOutcomes": { "type": "array", "description": "Performance ratings per area" },
+        "activities": { "type": "array", "description": "Up to 5 homemade activities" },
+        "whatsappFormattedMessage": { "type": "string", "description": "Formatted WhatsApp message" },
+        "updatedAt": { "type": "string", "description": "Last updated timestamp" }
+      },
+      "required": ["id", "userId", "patientId", "generatedDate"]
     }
   },
   "firestore": {
@@ -213,6 +309,18 @@
       "schema": "Evaluation",
       "description": "Clinical evaluation records keyed by patientId"
     },
+    "/users/{userId}/hineEvaluations/{evalId}": {
+      "schema": "HineEvaluation",
+      "description": "Longitudinal HINE evaluations keyed by patientId and evaluationDate"
+    },
+    "/users/{userId}/spmEvaluations/{evalId}": {
+      "schema": "SPMEvaluation",
+      "description": "Longitudinal SPM evaluations keyed by patientId, form, context, and date"
+    },
+    "/users/{userId}/libraryFiles/{fileId}": {
+      "schema": "LibraryFile",
+      "description": "Uploaded clinical and business documents metadata backed by Firebase Storage"
+    },
     "/users/{userId}/progressNotes/{noteId}": {
       "schema": "ProgressNote",
       "description": "Evolution and session progress notes with payments"
@@ -220,6 +328,14 @@
     "/users/{userId}/reports/{reportId}": {
       "schema": "ComprehensiveReport",
       "description": "Consolidated medical and clinical reports"
+    },
+    "/users/{userId}/progressReports/{reportId}": {
+      "schema": "ProgressReport",
+      "description": "Saved periodic progress reports (before/after timeline)"
+    },
+    "/users/{userId}/adaptiveWeeklyPlans/{planId}": {
+      "schema": "AdaptiveWeeklyPlan",
+      "description": "Saved adaptive weekly home practice guides (WhatsApp)"
     },
     "/users/{userId}/marketingPlan/{planId}": {
       "schema": "MarketingPlan",

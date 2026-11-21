@@ -2,22 +2,69 @@ import {
   collection, 
   doc, 
   getDocs, 
+  getDoc,
   setDoc, 
   deleteDoc
 } from 'firebase/firestore';
 import { 
   storage, 
   storageRef, 
-  uploadBytes, 
-  getDownloadURL, 
+  uploadBytesResumable, 
+  getDownloadURL,
+  deleteObject, 
   db, 
   auth 
 } from './firebase';
 import { 
   LibraryFileDocument
 } from '../types';
+import { reportFirebaseErrorToUI, sanitizeForFirestore } from './firebaseClinicalService';
 
 const LOCAL_STORAGE_LIBRARY_KEY = 'kinesfera_library_files_v1';
+export const MAX_LIBRARY_FILE_SIZE_BYTES = 20 * 1024 * 1024; // 20 MB
+
+const ALLOWED_LIBRARY_EXTENSIONS = new Set([
+  'pdf', 'doc', 'docx', 'xls', 'xlsx', 'csv', 'jpg', 'jpeg', 'png', 'webp', 'gif', 'svg'
+]);
+
+const ALLOWED_LIBRARY_MIMES = new Set([
+  'application/pdf',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.ms-excel',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'text/csv',
+  'application/csv',
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+  'image/svg+xml'
+]);
+
+export function validateLibraryUploadFile(file: File): void {
+  if (!file) {
+    throw new Error('Debe seleccionar un archivo válido para subir a Firebase Storage.');
+  }
+  if (file.size <= 0) {
+    throw new Error('El archivo seleccionado está vacío (0 bytes).');
+  }
+  if (file.size > MAX_LIBRARY_FILE_SIZE_BYTES) {
+    const mb = (file.size / (1024 * 1024)).toFixed(1);
+    throw new Error(`El archivo (${mb} MB) supera el límite máximo permitido de 20 MB.`);
+  }
+  const ext = file.name.split('.').pop()?.toLowerCase() || '';
+  const mime = (file.type || '').toLowerCase();
+  const isImageMime = mime.startsWith('image/');
+  const extAllowed = ALLOWED_LIBRARY_EXTENSIONS.has(ext);
+  const mimeAllowed = !mime || isImageMime || ALLOWED_LIBRARY_MIMES.has(mime);
+
+  if (!extAllowed && !mimeAllowed) {
+    throw new Error(
+      `Tipo de archivo no permitido (.${ext || 'desconocido'}). Use PDF, Word (.doc/.docx), Excel (.xls/.xlsx/.csv) o imágenes.`
+    );
+  }
+}
 
 // Pre-seeded documents from user attachments in workspace
 export const DEFAULT_LIBRARY_FILES: LibraryFileDocument[] = [
@@ -281,42 +328,93 @@ export const libraryStorageService = {
   },
 
   /**
-   * Save or upload a new file document into Firebase Storage & Firestore metadata
+   * Save or upload a new file document into Firebase Storage (resumable + progress) & Firestore metadata
    */
   async saveLibraryFile(
     fileDoc: LibraryFileDocument,
-    fileBlob?: Blob,
-    userId?: string
+    fileBlob?: File | Blob,
+    userId?: string,
+    onProgress?: (percent: number) => void
   ): Promise<LibraryFileDocument> {
-    const currentUid = userId || auth.currentUser?.uid || 'guest_user';
-    let finalDoc = { ...fileDoc };
+    const currentUid = userId || auth.currentUser?.uid;
+    if (!currentUid) {
+      const msg = 'No hay sesión autenticada en Firebase. Inicie sesión antes de subir archivos a la Biblioteca.';
+      reportFirebaseErrorToUI(msg);
+      throw new Error(msg);
+    }
 
-    // 1. If a binary blob is provided, attempt upload to Firebase Storage
+    if (fileBlob instanceof File) {
+      validateLibraryUploadFile(fileBlob);
+    } else if (fileBlob && fileBlob.size > MAX_LIBRARY_FILE_SIZE_BYTES) {
+      throw new Error('El archivo supera el límite máximo permitido de 20 MB.');
+    }
+
+    let finalDoc: LibraryFileDocument = { ...fileDoc };
+
+    // 1. If a binary file/blob is provided, upload to Firebase Storage (NEVER silently fall back to blob: URL)
     if (fileBlob) {
+      const cleanFileName = fileDoc.fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
+      const sPath = `library/${currentUid}/${fileDoc.id}/${cleanFileName}`;
+      const sRef = storageRef(storage, sPath);
+
       try {
-        const cleanFileName = fileDoc.fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
-        const sPath = `library/${currentUid}/${fileDoc.id}/${cleanFileName}`;
-        const sRef = storageRef(storage, sPath);
-        const uploadRes = await uploadBytes(sRef, fileBlob);
-        const url = await getDownloadURL(uploadRes.ref);
-        finalDoc.downloadUrl = url;
+        const downloadUrl = await new Promise<string>((resolve, reject) => {
+          const uploadTask = uploadBytesResumable(sRef, fileBlob, {
+            contentType: (fileBlob as File).type || undefined
+          });
+          uploadTask.on(
+            'state_changed',
+            (snapshot) => {
+              if (snapshot.totalBytes > 0 && onProgress) {
+                const pct = Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100);
+                onProgress(pct);
+              }
+            },
+            (storageErr) => {
+              reject(storageErr);
+            },
+            async () => {
+              try {
+                const url = await getDownloadURL(uploadTask.snapshot.ref);
+                resolve(url);
+              } catch (urlErr) {
+                reject(urlErr);
+              }
+            }
+          );
+        });
+        finalDoc.downloadUrl = downloadUrl;
         finalDoc.storagePath = sPath;
-      } catch (storageErr) {
-        console.warn('Firebase Storage direct upload warning (using fallback data URL):', storageErr);
+      } catch (storageErr: any) {
+        const msg = storageErr?.message || String(storageErr);
+        reportFirebaseErrorToUI(`Error al subir archivo a Firebase Storage: ${msg}`, storageErr);
+        throw new Error(`Error al subir archivo a Firebase Storage: ${msg}`);
       }
+    }
+
+    if (finalDoc.downloadUrl && finalDoc.downloadUrl.startsWith('blob:')) {
+      throw new Error('No se permite guardar URLs temporales locales (blob:) en Firestore.');
     }
 
     // 2. Save metadata in Firestore with merge: true
     try {
-      if (currentUid && currentUid !== 'guest_user') {
-        const docRef = doc(db, 'users', currentUid, 'libraryFiles', finalDoc.id);
-        await setDoc(docRef, finalDoc, { merge: true });
-      }
-    } catch (fsErr) {
-      console.error('Could not save file metadata to Firestore:', fsErr);
+      const docRef = doc(db, 'users', currentUid, 'libraryFiles', finalDoc.id);
+      await setDoc(
+        docRef,
+        sanitizeForFirestore({
+          ...finalDoc,
+          userId: currentUid,
+          updatedAt: new Date().toISOString()
+        }),
+        { merge: true }
+      );
+    } catch (fsErr: any) {
+      const msg = fsErr?.message || String(fsErr);
+      reportFirebaseErrorToUI(`Error al guardar metadatos de Biblioteca en Firestore: ${msg}`, fsErr);
+      throw new Error(`Error al guardar metadatos en Firestore: ${msg}`);
     }
 
-    // 3. Save to localStorage cache
+    // 3. Update localStorage cache
     const currentList = await this.loadLibraryFiles(currentUid);
     const existingIdx = currentList.findIndex(f => f.id === finalDoc.id);
     let updatedList: LibraryFileDocument[];
@@ -328,7 +426,6 @@ export const libraryStorageService = {
     }
     localStorage.setItem(LOCAL_STORAGE_LIBRARY_KEY, JSON.stringify(updatedList));
 
-    // Dispatch event for reactive UI updates
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('kinesfera_library_updated', { detail: finalDoc }));
     }
@@ -337,24 +434,64 @@ export const libraryStorageService = {
   },
 
   /**
-   * Delete a library file from Firestore, Storage, and localStorage
+   * Delete a library file from Firebase Storage (when storagePath exists), Firestore, and localStorage
    */
   async deleteLibraryFile(fileId: string, userId?: string): Promise<boolean> {
     const currentUid = userId || auth.currentUser?.uid;
-    try {
-      // 1. Delete from Firestore
-      if (currentUid) {
-        const docRef = doc(db, 'users', currentUid, 'libraryFiles', fileId);
-        await deleteDoc(docRef);
-      }
-    } catch (err) {
-      console.error('Error deleting library file from Firestore:', err);
+    if (!currentUid) {
+      const msg = 'No hay sesión autenticada para eliminar archivos.';
+      reportFirebaseErrorToUI(msg);
+      throw new Error(msg);
     }
 
-    // 2. Remove from localStorage
-    const currentList = await this.loadLibraryFiles(currentUid);
-    const filtered = currentList.filter(f => f.id !== fileId);
-    localStorage.setItem(LOCAL_STORAGE_LIBRARY_KEY, JSON.stringify(filtered));
+    const docRef = doc(db, 'users', currentUid, 'libraryFiles', fileId);
+    let storagePathToDelete: string | undefined;
+
+    try {
+      const snap = await getDoc(docRef);
+      if (snap.exists()) {
+        const data = snap.data() as LibraryFileDocument;
+        storagePathToDelete = data.storagePath;
+      }
+    } catch (err) {
+      reportFirebaseErrorToUI('Error al leer metadatos antes de eliminar el archivo.', err);
+      throw err;
+    }
+
+    // 1. Delete real binary object from Firebase Storage if present
+    if (storagePathToDelete) {
+      try {
+        const sRef = storageRef(storage, storagePathToDelete);
+        await deleteObject(sRef);
+      } catch (storageErr: any) {
+        // Ignore only object-not-found if binary was already removed; surface permission/network errors
+        const code = storageErr?.code || '';
+        if (code !== 'storage/object-not-found') {
+          reportFirebaseErrorToUI('Error al eliminar el archivo de Firebase Storage.', storageErr);
+          throw storageErr;
+        }
+      }
+    }
+
+    // 2. Delete metadata document from Firestore
+    try {
+      await deleteDoc(docRef);
+    } catch (err) {
+      reportFirebaseErrorToUI('Error al eliminar registro del archivo en Firestore.', err);
+      throw err;
+    }
+
+    // 3. Remove from localStorage
+    const cachedRaw = localStorage.getItem(LOCAL_STORAGE_LIBRARY_KEY);
+    if (cachedRaw) {
+      try {
+        const parsed = JSON.parse(cachedRaw) as LibraryFileDocument[];
+        const filtered = parsed.filter(f => f.id !== fileId);
+        localStorage.setItem(LOCAL_STORAGE_LIBRARY_KEY, JSON.stringify(filtered));
+      } catch {
+        localStorage.removeItem(LOCAL_STORAGE_LIBRARY_KEY);
+      }
+    }
 
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('kinesfera_library_updated'));
@@ -389,9 +526,14 @@ export const libraryStorageService = {
     if (currentUid) {
       for (const f of updated) {
         try {
-          await setDoc(doc(db, 'users', currentUid, 'libraryFiles', f.id), { isChecklistActive: f.isChecklistActive }, { merge: true });
-        } catch {
-          // ignore
+          await setDoc(
+            doc(db, 'users', currentUid, 'libraryFiles', f.id),
+            sanitizeForFirestore({ ...f, isChecklistActive: f.isChecklistActive, userId: currentUid }),
+            { merge: true }
+          );
+        } catch (err) {
+          reportFirebaseErrorToUI(`Error al actualizar lista activa (${f.name}) en Firestore.`, err);
+          throw err;
         }
       }
     }

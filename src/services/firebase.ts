@@ -18,6 +18,7 @@ import {
   getStorage, 
   ref as storageRef, 
   uploadBytes, 
+  uploadBytesResumable,
   getDownloadURL, 
   deleteObject 
 } from 'firebase/storage';
@@ -34,7 +35,7 @@ export const auth = getAuth(app);
 
 // Initialize Firebase Storage
 export const storage = getStorage(app);
-export { storageRef, uploadBytes, getDownloadURL, deleteObject };
+export { storageRef, uploadBytes, uploadBytesResumable, getDownloadURL, deleteObject };
 
 // Providers
 export const googleProvider = new GoogleAuthProvider();

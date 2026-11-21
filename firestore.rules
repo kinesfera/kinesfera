@@ -66,6 +66,12 @@ service cloud.firestore {
         allow get, write: if isOwner(userId) && isValidId(fileId);
       }
 
+      // HINE neurological evaluations subcollection (per patient and date)
+      match /hineEvaluations/{evalId} {
+        allow list: if isOwner(userId);
+        allow get, write: if isOwner(userId) && isValidId(evalId);
+      }
+
       // SPM age-based evaluations subcollection
       match /spmEvaluations/{evalId} {
         allow list: if isOwner(userId);
@@ -109,6 +115,18 @@ service cloud.firestore {
       match /psychomotorEvals/{evalId} {
         allow list: if isOwner(userId);
         allow get, write: if isOwner(userId) && isValidId(evalId);
+      }
+
+      // Informes de Progreso periódicos (antes y después)
+      match /progressReports/{reportId} {
+        allow list: if isOwner(userId);
+        allow get, write: if isOwner(userId) && isValidId(reportId);
+      }
+
+      // Pautas Semanales Adaptativas (WhatsApp / Hogar)
+      match /adaptiveWeeklyPlans/{planId} {
+        allow list: if isOwner(userId);
+        allow get, write: if isOwner(userId) && isValidId(planId);
       }
     }
   }

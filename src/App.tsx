@@ -14,7 +14,9 @@ import {
   PsychomotorWorkshopGroup,
   PsychomotorParticipant,
   PsychomotorParticipantEvaluation,
-  PsychomotorWorkshopSession
+  PsychomotorWorkshopSession,
+  ProgressReportRecord,
+  AdaptiveWeeklyPlanRecord
 } from './types';
 import { 
   INITIAL_EXERCISES, 
@@ -79,6 +81,10 @@ export default function App() {
   const [workshopEvaluations, setWorkshopEvaluations] = useState<PsychomotorParticipantEvaluation[]>([]);
   const [workshopSessions, setWorkshopSessions] = useState<PsychomotorWorkshopSession[]>([]);
 
+  // Informes de Progreso periódicos & Pautas Semanales Adaptativas
+  const [progressReports, setProgressReports] = useState<ProgressReportRecord[]>([]);
+  const [adaptiveWeeklyPlans, setAdaptiveWeeklyPlans] = useState<AdaptiveWeeklyPlanRecord[]>([]);
+
   // Active view & role
   const [currentRole, setCurrentRole] = useState<UserRole>('Profesionales Clínicos');
   const [activeTab, setActiveTab] = useState<'child' | 'clinical' | 'educator' | 'admin'>('clinical');
@@ -133,6 +139,8 @@ export default function App() {
         setWorkshopParticipants([]);
         setWorkshopEvaluations([]);
         setWorkshopSessions([]);
+        setProgressReports([]);
+        setAdaptiveWeeklyPlans([]);
         setAuthLoading(false);
       }
     });
@@ -223,6 +231,14 @@ export default function App() {
       setWorkshopSessions(remoteSessions);
     });
 
+    const unsubProgressReports = firebaseClinicalService.subscribeProgressReports(uid, (remotePR) => {
+      setProgressReports(remotePR);
+    });
+
+    const unsubAdaptivePlans = firebaseClinicalService.subscribeAdaptiveWeeklyPlans(uid, (remotePlans) => {
+      setAdaptiveWeeklyPlans(remotePlans);
+    });
+
     return () => {
       unsubPatients();
       unsubAnamnesis();
@@ -233,6 +249,8 @@ export default function App() {
       unsubParticipants();
       unsubWorkshopEvals();
       unsubSessions();
+      unsubProgressReports();
+      unsubAdaptivePlans();
     };
   }, [firebaseUser?.uid]);
 
@@ -542,6 +560,39 @@ export default function App() {
     });
   };
 
+  const handleSaveProgressReport = (report: ProgressReportRecord) => {
+    const uid = ensureReadyForWrite();
+    if (!uid) return;
+    setProgressReports(prev => {
+      const filtered = prev.filter(r => r.id !== report.id);
+      return [report, ...filtered];
+    });
+    firebaseClinicalService.saveProgressReport(uid, report).catch((err) => {
+      console.error('Error guardando informe de progreso en Firestore:', err);
+    });
+  };
+
+  const handleDeleteProgressReport = (reportId: string) => {
+    const uid = ensureReadyForWrite();
+    if (!uid) return;
+    setProgressReports(prev => prev.filter(r => r.id !== reportId));
+    firebaseClinicalService.deleteProgressReport(uid, reportId).catch((err) => {
+      console.error('Error eliminando informe de progreso en Firestore:', err);
+    });
+  };
+
+  const handleSaveAdaptiveWeeklyPlan = (plan: AdaptiveWeeklyPlanRecord) => {
+    const uid = ensureReadyForWrite();
+    if (!uid) return;
+    setAdaptiveWeeklyPlans(prev => {
+      const filtered = prev.filter(p => p.id !== plan.id);
+      return [plan, ...filtered];
+    });
+    firebaseClinicalService.saveAdaptiveWeeklyPlan(uid, plan).catch((err) => {
+      console.error('Error guardando pauta semanal adaptativa en Firestore:', err);
+    });
+  };
+
   const handleClearAllPatients = () => {
     // Wipe local state only when explicitly requested
     setUsers(prev => prev.filter(u => u.role !== 'Padre/Niño'));
@@ -565,7 +616,9 @@ export default function App() {
         progressNotes: progressNotes,
         reports: comprehensiveReports
       }
-    );
+    ).catch((err) => {
+      console.error('Error al exportar respaldo completo:', err);
+    });
   };
 
   const handleLogout = async () => {
@@ -672,6 +725,8 @@ export default function App() {
             workshopParticipants={workshopParticipants}
             workshopEvaluations={workshopEvaluations}
             workshopSessions={workshopSessions}
+            progressReports={progressReports}
+            adaptiveWeeklyPlans={adaptiveWeeklyPlans}
             onAssignExercise={handleAssignExercise}
             onCreateReport={handleCreateReport}
             onAddProgressNote={handleAddProgressNote}
@@ -682,6 +737,9 @@ export default function App() {
             onSaveAnamnesis={handleSaveAnamnesis}
             onSaveEvaluations={handleSaveEvaluations}
             onGenerateComprehensiveReport={handleGenerateComprehensiveReport}
+            onSaveProgressReport={handleSaveProgressReport}
+            onDeleteProgressReport={handleDeleteProgressReport}
+            onSaveAdaptiveWeeklyPlan={handleSaveAdaptiveWeeklyPlan}
             onClearAllPatients={handleClearAllPatients}
           />
         ) : (
@@ -711,6 +769,8 @@ export default function App() {
                 workshopParticipants={workshopParticipants}
                 workshopEvaluations={workshopEvaluations}
                 workshopSessions={workshopSessions}
+                progressReports={progressReports}
+                adaptiveWeeklyPlans={adaptiveWeeklyPlans}
                 onAssignExercise={handleAssignExercise}
                 onCreateReport={handleCreateReport}
                 onAddProgressNote={handleAddProgressNote}
@@ -721,6 +781,9 @@ export default function App() {
                 onSaveAnamnesis={handleSaveAnamnesis}
                 onSaveEvaluations={handleSaveEvaluations}
                 onGenerateComprehensiveReport={handleGenerateComprehensiveReport}
+                onSaveProgressReport={handleSaveProgressReport}
+                onDeleteProgressReport={handleDeleteProgressReport}
+                onSaveAdaptiveWeeklyPlan={handleSaveAdaptiveWeeklyPlan}
                 onClearAllPatients={handleClearAllPatients}
               />
             )}

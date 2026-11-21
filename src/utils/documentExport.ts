@@ -1,7 +1,17 @@
-import { ComprehensiveReport } from '../types';
+import { ComprehensiveReport, SPMEvaluationRecord, HineEvaluationRecord } from '../types';
 import { calculatePatientAge, formatDateDMY } from './ageHelper';
 import { getCompanyBranding } from './brandingConfig';
 import { getKinesferaLogoSvgString } from '../components/KinesferaLogo';
+import { evaluateCranialMeasurements, formatDecimalES } from './cranialHelper';
+import { resolveClinicalSPMForDisplay } from './spmScoringHelper';
+import { generateFamilyObservationRelation } from './familyObservationRelationHelper';
+import { getSPMQuestions } from '../data/spmQuestionnaires';
+import {
+  evaluateHINE,
+  getHineItemNumericScore,
+  explainHineItemScore,
+  HINE_SECTIONS
+} from './hineHelper';
 import { 
   getFamilyThreeLineSummary,
   getFamilyAchievements,
@@ -9,26 +19,25 @@ import {
   getFamilyHomeRecommendations 
 } from './familyReportHelper';
 
-function explainHineScoreText(val: number | undefined, opt: string, mid: string, low: string): string {
-  const s = val ?? 3;
-  if (s === 3) return `<strong>${s}/3</strong> (Óptimo: ${opt})`;
-  if (s === 2) return `<strong>${s}/3</strong> (En maduración: ${mid})`;
-  if (s === 1) return `<strong>${s}/3</strong> (Leve asimetría/inmadurez: ${low})`;
-  return `<strong>${s}/3</strong> (Hallazgo a trabajar: ${low})`;
-}
-
 /**
  * Generates and downloads a clean, formatted Microsoft Word (.doc) document
  * containing the full user anamnesis, cranial protocols, HINE with explanations,
  * clinical evaluations (Kinesfera, SPM-2, Da Fonseca), and treatment plan.
  */
-export function downloadReportAsWord(report: ComprehensiveReport) {
+export function downloadReportAsWord(
+  report: ComprehensiveReport,
+  includeContactDetails: boolean = false,
+  externalSpmEval: SPMEvaluationRecord | null = null,
+  hineHistory: HineEvaluationRecord[] = []
+) {
   const { anamnesis, evaluations } = report;
   const cranial = anamnesis?.cranialMeasurements;
+  const cranialEval = evaluateCranialMeasurements(cranial, 'initial');
   const earlyObs = anamnesis?.earlyInfantObservation;
   const psychomotor = evaluations?.psychomotorObservation;
   const criticalComm = evaluations?.criticalCommunication;
-  const hine = evaluations?.hineExam;
+  const hine = evaluations?.hineExam || hineHistory[0]?.hine;
+  const hineSummary = hine ? evaluateHINE(hine) : null;
   const spm = evaluations?.spmSensoryMeasure;
   const bpm = evaluations?.daFonsecaBpm;
   const ageInfo = calculatePatientAge(report.patientBirthDate);
@@ -213,12 +222,20 @@ export function downloadReportAsWord(report: ComprehensiveReport) {
           <th>Personas en el Hogar</th>
           <td colspan="3">${anamnesis?.householdMembers || 'No informado'}</td>
         </tr>
+        ${includeContactDetails ? `
         <tr>
-          <th>Apoderado / Contacto</th>
+          <th>Apoderado / Tutor</th>
           <td>${anamnesis?.caregiverName || 'No informado'}</td>
           <th>Teléfono Contacto</th>
-          <td>${anamnesis?.caregiverPhone || '-'}</td>
+          <td>${anamnesis?.caregiverPhone || 'No informado'}</td>
         </tr>
+        <tr>
+          <th>Dirección</th>
+          <td>${anamnesis?.caregiverAddress || 'No informada'}</td>
+          <th>Correo Electrónico</th>
+          <td>${anamnesis?.caregiverEmail || 'No informado'}</td>
+        </tr>
+        ` : ''}
         <tr>
           <th>Motivo de Consulta</th>
           <td colspan="3"><strong>${anamnesis?.consultationReason || '-'}</strong></td>
@@ -295,32 +312,36 @@ export function downloadReportAsWord(report: ComprehensiveReport) {
         </tr>
         <tr>
           <th>Estado Motor Actual</th>
-          <td><strong>${anamnesis?.currentMotorStatus || '-'}</strong></td>
+          <td><strong>${anamnesis?.currentMotorStatus || evaluations?.gaitObservation || 'Sin registrar'}</strong></td>
         </tr>
       </table>
 
-      ${cranial && (cranial.d1Mm !== undefined || cranial.apMm !== undefined) ? `
+      ${cranial && (cranial.d1Mm !== undefined || cranial.d2Mm !== undefined || cranial.apMm !== undefined || cranial.bpMm !== undefined || cranial.differenceMm !== undefined) ? `
       <h2>4. Protocolo Clínico de Asimetrías Craneales (Craneometría)</h2>
       <table>
+        ${(cranial.d1Mm !== undefined || cranial.d2Mm !== undefined) ? `
         <tr>
           <th width="35%">Protocolo de Plagiocefalia</th>
           <td width="65%">
-            • Diagonal 1 (D1): <strong>${cranial.d1Mm || '-'} mm</strong><br>
-            • Diagonal 2 (D2): <strong>${cranial.d2Mm || '-'} mm</strong><br>
-            • Diferencia Craneal (|D1 - D2|): <strong>${cranial.differenceMm || '-'} mm</strong><br>
-            • Índice de Asimetría (CVAI): <strong>${cranial.cvaiPercent ? cranial.cvaiPercent + '%' : '-'}</strong><br>
-            • Clasificación de Plagiocefalia: <strong style="color: #0284c7;">${cranial.plagiocephalySeverity || '-'}</strong>
+            • Diagonal 1 (D1): <strong>${cranial.d1Mm !== undefined ? `${cranial.d1Mm} mm` : 'Sin evaluar'}</strong><br>
+            • Diagonal 2 (D2): <strong>${cranial.d2Mm !== undefined ? `${cranial.d2Mm} mm` : 'Sin evaluar'}</strong><br>
+            • Diferencia Craneal (|D1 - D2|): <strong>${cranialEval.differenceMm !== null ? `${formatDecimalES(cranialEval.differenceMm, 1)} mm` : 'Sin evaluar'}</strong><br>
+            • Índice de Asimetría (CVAI): <strong>${cranialEval.cvaiPercent !== null ? `${formatDecimalES(cranialEval.cvaiPercent, 1)}%` : 'Sin evaluar'}</strong><br>
+            • Clasificación de Plagiocefalia: <strong style="color: #0284c7;">${cranialEval.plagiocephalySeverity}</strong>
           </td>
         </tr>
+        ` : ''}
+        ${(cranial.apMm !== undefined || cranial.bpMm !== undefined) ? `
         <tr>
-          <th>Protocolo de Braquicefalia / Dolicocefalia</th>
-          <td>
-            • Diámetro Anteroposterior (AP): <strong>${cranial.apMm || '-'} mm</strong><br>
-            • Diámetro Biparietal (BP): <strong>${cranial.bpMm || '-'} mm</strong><br>
-            • Índice Cefalométrico [(BP/AP)*100]: <strong>${cranial.cephalicIndex ? cranial.cephalicIndex + '%' : '-'}</strong><br>
-            • Clasificación: <strong style="color: #0284c7;">${cranial.brachycephalyClassification || '-'}</strong>
+          <th width="35%">Protocolo de Braquicefalia / Dolicocefalia</th>
+          <td width="65%">
+            • Diámetro Anteroposterior (AP): <strong>${cranial.apMm !== undefined ? `${cranial.apMm} mm` : 'Sin evaluar'}</strong><br>
+            • Diámetro Biparietal (BP): <strong>${cranial.bpMm !== undefined ? `${cranial.bpMm} mm` : 'Sin evaluar'}</strong><br>
+            • Índice Cefálico [(BP/AP)*100]: <strong>${cranialEval.formattedIndex}</strong><br>
+            • Clasificación: <strong style="color: ${cranialEval.classification.colorHex};">${cranialEval.classification.label}</strong>
           </td>
         </tr>
+        ` : ''}
         <tr>
           <th>Indicación Kinésica Craneal</th>
           <td>${cranial.treatmentIndication || 'Pauta de reposicionamiento y seguimiento.'}</td>
@@ -398,91 +419,65 @@ export function downloadReportAsWord(report: ComprehensiveReport) {
 
       <h2>6. Evaluaciones Clínicas y Parámetros Psicomotores Aplicados</h2>
       
-      ${hine ? `
-      <h3>Examen Neurológico Infantil de Hammersmith (HINE - Oficial 78 Pts con Significado Clínico):</h3>
+      ${hine && hineSummary && hineSummary.hasAnyData ? `
+      <h3>Examen Neurológico Infantil de Hammersmith (HINE - Oficial 26 Ítems / 78 Pts):</h3>
       <table>
         <tr>
           <th width="35%">Puntaje Global y Significado Clínico</th>
           <td width="65%">
-            <strong>${hine.totalScore ?? 0} / 78 puntos</strong> | Clasificación: <strong>${hine.riskLevel || 'Evaluado'}</strong><br>
-            <em>Significado: ${(hine.totalScore ?? 72) >= 65
-              ? 'Puntaje dentro del rango óptimo de neurodesarrollo motor y postural para su edad.'
-              : (hine.totalScore ?? 72) >= 56
-              ? 'Rango de seguimiento kinésico por inmadurez postural o asimetrías transitorias que responden a estimulación temprana.'
-              : 'Puntaje bajo el corte esperado; requiere intervención kinésica enfocada en control postural y tono muscular.'}</em>
+            <strong>${hineSummary.displayTotal} puntos</strong> | Clasificación: <strong>${hineSummary.riskLabel}</strong> (${hineSummary.answeredItems}/26 ítems evaluados)<br>
+            ${hine.evaluationDate ? `<span>Fecha de evaluación: <strong>${formatDateDMY(hine.evaluationDate)}</strong></span><br>` : ''}
+            <em>Significado: ${hineSummary.clinicalMeaning}</em>
           </td>
         </tr>
+        ${HINE_SECTIONS.map(sec => {
+          const secSum = hineSummary.sections[sec.key];
+          const itemType = sec.key === 'tone' ? 'tone' : sec.key === 'reflexesAndReactions' ? 'reflex' : 'normal';
+          return `
         <tr>
-          <th>1. Función de Pares Craneales (${hine.cranialNervesSubtotal ?? 15}/15 pts)</th>
+          <th>${sec.title} (${secSum.displayBadge})</th>
           <td>
-            • Apariencia facial: ${explainHineScoreText(hine.facialAnimation, 'sonríe y reacciona simétricamente', 'reactividad presente', 'gestualidad disminuida')}<br>
-            • Movimientos oculares: ${explainHineScoreText(hine.eyeMovements, 'conjugados sin desviación', 'seguimiento intermitente', 'rango ocular limitado a un lado')}<br>
-            • Seguimiento visual: ${explainHineScoreText(hine.visualFollow, 'arco completo de 180° bilateral', 'rango parcial', 'preferencia hacia un lado con giro incompleto')}<br>
-            • Respuesta auditiva: ${explainHineScoreText(hine.auditoryResponse, 'localiza sonido en ambos oídos', 'latencia leve', 'orientación asimétrica')}<br>
-            • Succión y deglución: ${explainHineScoreText(hine.suckSwallow, 'buen acople y deglución segura', 'succión funcional', 'fatiga al succionar')}
+            ${sec.items.map(item => {
+              const val = getHineItemNumericScore(hine, item.key);
+              return `• ${item.label}: <strong>${explainHineItemScore(val, itemType)}</strong>`;
+            }).join('<br>')}
           </td>
-        </tr>
-        <tr>
-          <th>2. Postura Corporal (${hine.postureSubtotal ?? 18}/18 pts)</th>
-          <td>
-            • Cabeza en sentado: ${explainHineScoreText(hine.headPosture, 'erguida en línea media', 'ligera desviación corregible', 'inclinación/rotación preferente')}<br>
-            • Tronco en sentado: ${explainHineScoreText(hine.trunkPosture, 'alineado acorde a su edad', 'leve cifosis en maduración', 'redondeado, requiere soporte')}<br>
-            • Brazos en reposo: ${explainHineScoreText(hine.armPosture, 'neutros y simétricos', 'ligera flexión', 'asimetría postural')}<br>
-            • Manos: ${explainHineScoreText(hine.handsPosture, 'abiertas para explorar', 'apertura intermitente', 'empuñadas o pulgar aducido')}<br>
-            • Piernas y Pies: ${explainHineScoreText(hine.legPosture, 'alineación simétrica y tobillos neutros', 'semiflexión funcional', 'rotación o apoyo en punta')}
-          </td>
-        </tr>
-        <tr>
-          <th>3. Movimientos Espontáneos (${hine.movementsSubtotal ?? 6}/6 pts)</th>
-          <td>
-            • Cantidad: ${explainHineScoreText(hine.movementsQuantity, 'actividad motora activa y variada', 'moderada', 'reducida o inquieta')}<br>
-            • Calidad: ${explainHineScoreText(hine.movementsQuality, 'movimientos libres, fluidos y alternantes', 'leve asimetría', 'movimientos rígidos o en bloque')}
-          </td>
-        </tr>
-        <tr>
-          <th>4. Tono Muscular Pasivo y Activo (${hine.toneSubtotal ?? 24}/24 pts)</th>
-          <td>
-            • Signo del chal y hombro pasivo: ${explainHineScoreText(hine.scarfSign, 'extensibilidad escapular simétrica', 'rango funcional', 'hipotonía o resistencia asimétrica')}<br>
-            • Pronación/supinación: ${explainHineScoreText(hine.pronationSupination, 'giro libre sin rigidez', 'funcional', 'resistencia al giro')}<br>
-            • Aductores de cadera y ángulo poplíteo: ${explainHineScoreText(hine.adductorsAngle, 'apertura simétrica (80°-150°)', 'rango funcional', 'laxitud o acortamiento leve')}<br>
-            • Dorsiflexión de tobillo: ${explainHineScoreText(hine.ankleDorsiflexionAngle, 'rango libre (30°-85°)', 'conservada', 'resistencia plantar')}<br>
-            • Tracción al sedente (Pull-to-sit): ${explainHineScoreText(hine.pullToSit, 'cabeza alineada activa con el tronco', 'leve rezago inicial', 'rezago cefálico, requiere fortalecer flexores cervicales')}<br>
-            • Suspensión ventral: ${explainHineScoreText(hine.ventralSuspension, 'cabeza y tronco horizontales contra gravedad', 'extensión parcial', 'menor sostén antigravitatorio')}
-          </td>
-        </tr>
-        <tr>
-          <th>5. Reflejos y Reacciones (${hine.reflexesSubtotal ?? 15}/15 pts)</th>
-          <td>
-            • Protección de brazos: ${explainHineScoreText(hine.armProtectionReaction, 'extensión simétrica defensiva', 'en maduración', 'incompleta')}<br>
-            • Suspensión vertical (pataleo): ${explainHineScoreText(hine.verticalSuspension, 'pataleo alternante y simétrico', 'leve preferencia', 'asimetría')}<br>
-            • Inclinación lateral (enderezamiento): ${explainHineScoreText(hine.lateralTilting, 'endereza cabeza y tronco', 'respuesta parcial', 'respuesta lenta hacia un lado')}<br>
-            • Paracaídas anterior: ${explainHineScoreText(hine.forwardParachute, 'extensión protectora simétrica', 'en aparición según edad', 'en etapa previa por edad')}<br>
-            • Reflejos osteotendinosos: ${explainHineScoreText(hine.tendonReflexes, 'normorreflexia bilateral', 'presentes', 'exaltados o disminuidos')}
-          </td>
-        </tr>
-        ${hine.motorMilestones ? `
+        </tr>`;
+        }).join('')}
+        ${(hine.motorHeadControl || hine.motorMilestones) ? `
         <tr>
           <th>Sección 2: Hitos Motores Observados</th>
           <td>
-            • Control cabeza: ${hine.motorMilestones.headControl || '-'} | • Sedente: ${hine.motorMilestones.sitting || '-'}<br>
-            • Agarre voluntario: ${hine.motorMilestones.voluntaryGrasp || '-'} | • Patada en supino: ${hine.motorMilestones.supineKicking || '-'}<br>
-            • Giros: ${hine.motorMilestones.rolling || '-'} | • Gateo: ${hine.motorMilestones.crawling || '-'}<br>
-            • De pie: ${hine.motorMilestones.standing || '-'} | • Caminando: ${hine.motorMilestones.walking || '-'}
+            • Control cabeza: ${hine.motorHeadControl || hine.motorMilestones?.headControl || '-'} | • Sedente: ${hine.motorSitting || hine.motorMilestones?.sitting || '-'}<br>
+            • Agarre voluntario: ${hine.motorVoluntaryGrasp || hine.motorMilestones?.voluntaryGrasp || '-'} | • Patada en supino: ${hine.motorSupineKicking || hine.motorMilestones?.supineKicking || '-'}<br>
+            • Giros: ${hine.motorRolling || hine.motorMilestones?.rolling || '-'} | • Gateo: ${hine.motorCrawling || hine.motorMilestones?.crawling || '-'}<br>
+            • De pie: ${hine.motorStanding || hine.motorMilestones?.standing || '-'} | • Caminando: ${hine.motorWalking || hine.motorMilestones?.walking || '-'}
           </td>
         </tr>
         ` : ''}
-        ${hine.behavior ? `
+        ${(hine.behaviorConsciousState !== undefined || hine.behavior) ? `
         <tr>
           <th>Sección 3: Comportamiento y Alerta (1-6)</th>
           <td>
-            Estado Consciente: <strong>${hine.behavior.consciousState ?? '-'}/6</strong> (Despierto y mantiene interés) | Estado Emocional: <strong>${hine.behavior.emotionalState ?? '-'}/6</strong> (Feliz y regulado) | Orientación Social: <strong>${hine.behavior.socialOrientation ?? '-'}/6</strong> (Receptivo y cooperador)
+            Estado Consciente: <strong>${hine.behaviorConsciousState ?? hine.behavior?.consciousState ?? '-'}/6</strong> | Estado Emocional: <strong>${hine.behaviorEmotionalState ?? hine.behavior?.emotionalState ?? '-'}/6</strong> | Orientación Social: <strong>${hine.behaviorSocialOrientation ?? hine.behavior?.socialOrientation ?? '-'}/6</strong>
           </td>
         </tr>
         ` : ''}
-        ${hine.clinicalObservations ? `
+        ${(hine.observations || hine.clinicalObservations) ? `
         <tr>
           <th>Observaciones Clínicas HINE</th>
-          <td>${hine.clinicalObservations}</td>
+          <td>${hine.observations || hine.clinicalObservations}</td>
+        </tr>
+        ` : ''}
+        ${hineHistory.length > 1 ? `
+        <tr>
+          <th>Evolución HINE por Fecha</th>
+          <td>
+            ${hineHistory.map(rec => {
+              const s = evaluateHINE(rec.hine);
+              return `• ${formatDateDMY(rec.evaluationDate)}: <strong>${s.displayTotal}</strong> (${s.riskLabel})`;
+            }).join('<br>')}
+          </td>
         </tr>
         ` : ''}
       </table>
@@ -528,61 +523,68 @@ export function downloadReportAsWord(report: ComprehensiveReport) {
       </table>
       ` : ''}
 
-      ${spm ? `
-      <h3>Medida de Exploración y Respuesta a Estímulos en Psicomotricidad (SPM-2):</h3>
+      ${(externalSpmEval && externalSpmEval.includeInReport) ? `
+      <h3>Medida de Exploración y Respuesta a Estímulos en Psicomotricidad (${externalSpmEval.formTitle}):</h3>
+      <p style="font-size: 9pt; color: #475569;">Evaluador: ${externalSpmEval.evaluatorName || '-'} (${externalSpmEval.formContext}) · Fecha: ${formatDateDMY(externalSpmEval.evaluationDate)}</p>
       <table>
         <tr>
           <th>Escala</th>
-          <th>Puntaje</th>
+          <th>Puntaje Bruto</th>
+          <th>Puntaje T</th>
           <th>Rango Interpretativo</th>
         </tr>
+        ${[
+          { key: 'vis', label: 'Visión (VIS)' },
+          { key: 'hea', label: 'Audición (HEA)' },
+          { key: 'tou', label: 'Tacto (TOU)' },
+          { key: 'ts', label: 'Gusto y Olfato (T&S)' },
+          { key: 'bod', label: 'Conciencia Corporal / Propiocepción (BOD)' },
+          { key: 'bal', label: 'Equilibrio y Movimiento / Vestibular (BAL)' },
+          { key: 'st', label: 'TOTAL ESTÍMULOS (ST)' },
+          { key: 'pln', label: 'Planificación e Ideas / Praxis (PLN)' },
+          { key: 'soc', label: 'Participación Social (SOC)' }
+        ].map(row => {
+          const sc = (externalSpmEval.scales as any)?.[row.key];
+          return `
         <tr>
-          <td>Participación Social (SOC)</td>
-          <td>${spm.socialParticipationScore || '-'}</td>
-          <td><strong>${spm.socialParticipationRange || 'Típico'}</strong></td>
-        </tr>
-        <tr>
-          <td>Visión (VIS)</td>
-          <td>${spm.visionScore || '-'}</td>
-          <td><strong>${spm.visionRange || 'Típico'}</strong></td>
-        </tr>
-        <tr>
-          <td>Audición (HEA)</td>
-          <td>${spm.hearingScore || '-'}</td>
-          <td><strong>${spm.hearingRange || 'Típico'}</strong></td>
-        </tr>
-        <tr>
-          <td>Tacto (TOU)</td>
-          <td>${spm.touchScore || '-'}</td>
-          <td><strong>${spm.touchRange || 'Típico'}</strong></td>
-        </tr>
-        <tr>
-          <td>Gusto y Olfato (T&S)</td>
-          <td>${spm.tasteSmellScore || '-'}</td>
-          <td><strong>${spm.tasteSmellRange || 'Típico'}</strong></td>
-        </tr>
-        <tr>
-          <td>Conciencia Corporal / Propiocepción (BOD)</td>
-          <td>${spm.bodyAwarenessScore || '-'}</td>
-          <td><strong>${spm.bodyAwarenessRange || 'Típico'}</strong></td>
-        </tr>
-        <tr>
-          <td>Equilibrio y Movimiento / Vestibular (BAL)</td>
-          <td>${spm.balanceMotionScore || '-'}</td>
-          <td><strong>${spm.balanceMotionRange || 'Típico'}</strong></td>
-        </tr>
-        <tr>
-          <td>Planificación e Ideas / Praxis (PLN)</td>
-          <td>${spm.planningIdeasScore || '-'}</td>
-          <td><strong>${spm.planningIdeasRange || 'Típico'}</strong></td>
-        </tr>
-        <tr style="background-color: #f1f5f9;">
-          <td><strong>TOTAL ESTÍMULOS (ST)</strong></td>
-          <td><strong>${spm.totalSensoryScore || '-'}</strong></td>
-          <td><strong style="color: #0284c7;">${spm.totalSensoryRange || 'Típico'}</strong></td>
-        </tr>
+          <td>${row.label}</td>
+          <td>${sc ? sc.raw : 'Sin evaluar'}</td>
+          <td>${sc ? `${sc.tScore} T` : 'Sin evaluar'}</td>
+          <td><strong>${sc ? sc.range : 'Sin evaluar'}</strong></td>
+        </tr>`;
+        }).join('')}
       </table>
-      ` : ''}
+      ` : (() => {
+        const spmResolved = resolveClinicalSPMForDisplay({
+          spmData: spm,
+          ageMonths: ageInfo.totalMonths,
+          questionsLookup: getSPMQuestions,
+          spmRecords: externalSpmEval ? [externalSpmEval] : undefined
+        });
+        if (!spmResolved.hasData) return '';
+        const rows = (['SOC', 'VIS', 'HEA', 'TOU', 'TS', 'BOD', 'BAL', 'PLA', 'ST'] as const)
+          .map(k => {
+            const sc = spmResolved.scales[k];
+            if (!sc || (sc.tScore === null && sc.raw === null)) return '';
+            return `
+        <tr${k === 'ST' ? ' style="background-color: #f1f5f9;"' : ''}>
+          <td>${k === 'ST' ? `<strong>${sc.label}</strong>` : sc.label}</td>
+          <td>${sc.tScore !== null ? `${sc.tScore} T` : `Bruto ${sc.raw}`}</td>
+          <td><strong>${sc.range || 'Sin evaluar'}</strong></td>
+        </tr>`;
+          })
+          .join('');
+        return `
+      <h3>Medida de Exploración y Respuesta a Estímulos en Psicomotricidad (SPM-2 · ${spmResolved.formTitle}):</h3>
+      <table>
+        <tr>
+          <th>Escala</th>
+          <th>Puntaje Estándar</th>
+          <th>Rango Interpretativo</th>
+        </tr>
+        ${rows}
+      </table>`;
+      })()}
 
       ${!isBaby && bpm ? `
       <h3>Batería Psicomotora (BPM) de Vítor da Fonseca:</h3>
@@ -625,6 +627,44 @@ export function downloadReportAsWord(report: ComprehensiveReport) {
         ` : ''}
       </table>
       ` : ''}
+
+      ${(() => {
+        const rel =
+          report.familyObservationRelation ||
+          evaluations?.familyObservationRelation ||
+          generateFamilyObservationRelation({
+            childName: report.patientName,
+            birthDate: report.patientBirthDate,
+            anamnesis,
+            evaluations,
+            spmRecords: externalSpmEval ? [externalSpmEval] : undefined
+          });
+        return `
+      <h3>Relación entre lo que informa la familia y lo observado en la evaluación (Estado: ${rel.overallStatus}):</h3>
+      <table>
+        <tr>
+          <th width="24%">Área Comparada</th>
+          <th width="29%">Informe Familiar (SPM)</th>
+          <th width="31%">Observación Clínica</th>
+          <th width="16%">Relación</th>
+        </tr>
+        ${rel.rows
+          .map(
+            r => `
+        <tr>
+          <td><strong>${r.area}</strong></td>
+          <td>${r.familyReportSummary}</td>
+          <td>${r.clinicalObservationSummary}</td>
+          <td><strong>${r.status}</strong></td>
+        </tr>`
+          )
+          .join('')}
+      </table>
+      <div class="highlight-box">
+        <p><strong>Explicación para la familia:</strong> ${rel.plainLanguageExplanation}</p>
+        <p style="margin-bottom: 0;"><strong>Síntesis para la intervención:</strong> ${rel.interventionSynthesis}</p>
+      </div>`;
+      })()}
 
       <h2>7. Síntesis Diagnóstica Kinésica (C.I.F.) y Objetivos Terapéuticos</h2>
       <div class="highlight-box">

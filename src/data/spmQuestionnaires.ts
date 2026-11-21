@@ -8,6 +8,7 @@
 // Ítems de Participación Social (SOC) y el ítem 57 del Hogar tienen valencia positiva,
 // por lo que se puntúan invertidos (N=4, O=3, F=2, S=1) según el manual SPM.
 // ============================================================================
+import { scoreSPMQuestionnaire } from '../utils/spmScoringHelper';
 
 export type SPMScaleId = 
   | 'SOC' // Participación Social
@@ -602,114 +603,98 @@ export const SPM_TODDLER_10_TO_30_MESES_QUESTIONS: SPMQuestion[] = [
 ];
 
 export type SPMAgeGroupKey = 'bebes_4_9' | '10_a_30_meses' | '2_a_5_anos' | 'mayor_5_anos';
+export type AnySPMAgeKey =
+  | SPMAgeGroupKey
+  | 'toddler_10_30'
+  | 'preescolar_2_5'
+  | 'escolar_5_12'
+  | 'adolescente_adulto';
 
 // Helper para obtener las preguntas según edad y contexto
 export function getSPMQuestions(
-  ageGroup: SPMAgeGroupKey,
+  ageGroup: AnySPMAgeKey,
   formType: 'hogar' | 'escuela' = 'hogar'
 ): SPMQuestion[] {
   if (ageGroup === 'bebes_4_9') {
     return SPM_BEBES_4_TO_9_MESES_QUESTIONS;
   }
-  if (ageGroup === '10_a_30_meses') {
+  if (ageGroup === '10_a_30_meses' || ageGroup === 'toddler_10_30') {
     return SPM_TODDLER_10_TO_30_MESES_QUESTIONS;
   }
-  if (ageGroup === '2_a_5_anos') {
+  if (ageGroup === '2_a_5_anos' || ageGroup === 'preescolar_2_5') {
     return formType === 'hogar' ? SPM_HOME_2_TO_5_QUESTIONS : SPM_SCHOOL_2_TO_5_QUESTIONS;
   }
   return formType === 'hogar' ? SPM_HOME_OVER_5_QUESTIONS : SPM_SCHOOL_OVER_5_QUESTIONS;
 }
 
-// Cálculo psicométrico exacto según manual SPM / SPM-2:
+// Cálculo psicométrico exacto según tablas normativas oficiales WPS (SPM / SPM-2):
 // Puntuaciones Likert: N=1, O=2, F=3, S=4
-// (Excepto ítems positivos de Participación Social donde N=4, O=3, F=2, S=1)
+// (Excepto ítems positivos de Participación Social y ítem 57 Hogar donde N=4, O=3, F=2, S=1)
+
 export function calculateSPMScores(
   answers: Record<number, number>,
   questions: SPMQuestion[],
   ageGroup: SPMAgeGroupKey,
-  formType: 'hogar' | 'escuela' = 'hogar'
+  formType: 'hogar' | 'escuela' = 'hogar',
+  ageMonths?: number
 ) {
-  const scaleRaw: Record<SPMScaleId, number> = {
-    SOC: 0,
-    VIS: 0,
-    HEA: 0,
-    TOU: 0,
-    TS: 0,
-    BOD: 0,
-    BAL: 0,
-    PLA: 0
-  };
+  const defaultAgeMonths =
+    typeof ageMonths === 'number'
+      ? ageMonths
+      : ageGroup === 'bebes_4_9'
+      ? 6
+      : ageGroup === '10_a_30_meses'
+      ? 18
+      : ageGroup === '2_a_5_anos'
+      ? 48
+      : 84;
 
-  const scaleCounts: Record<SPMScaleId, number> = {
-    SOC: 0,
-    VIS: 0,
-    HEA: 0,
-    TOU: 0,
-    TS: 0,
-    BOD: 0,
-    BAL: 0,
-    PLA: 0
-  };
-
-  let answeredTotal = 0;
-
-  questions.forEach(q => {
-    const rawVal = answers[q.num];
-    if (rawVal !== undefined && rawVal >= 1 && rawVal <= 4) {
-      answeredTotal++;
-      const points = q.isReverseScored ? (5 - rawVal) : rawVal;
-      scaleRaw[q.scale] += points;
-      scaleCounts[q.scale]++;
-    }
+  const scored = scoreSPMQuestionnaire({
+    answers,
+    questions,
+    ageCategory: ageGroup,
+    ageMonths: defaultAgeMonths,
+    formContext: formType
   });
 
-  // Cálculo de TOT / ST (Total Sensory Systems) = VIS + HEA + TOU + BOD + BAL + TS
-  const totRaw = scaleRaw.VIS + scaleRaw.HEA + scaleRaw.TOU + scaleRaw.BOD + scaleRaw.BAL + scaleRaw.TS;
-
-  // Conversión a Puntaje T (Media = 50, DE = 10) según Tablas del manual SPM / SPM-2
-  const convertToT = (raw: number, maxPossible: number, minPossible: number) => {
-    if (raw === 0) return 50;
-    const ratio = (raw - minPossible) / Math.max(1, maxPossible - minPossible);
-    const tScore = Math.round(40 + ratio * 38);
-    return Math.min(80, Math.max(40, tScore));
+  const scaleRaw: Record<SPMScaleId, number> = {
+    SOC: scored.scales.SOC.raw ?? 0,
+    VIS: scored.scales.VIS.raw ?? 0,
+    HEA: scored.scales.HEA.raw ?? 0,
+    TOU: scored.scales.TOU.raw ?? 0,
+    TS: scored.scales.TS.raw ?? 0,
+    BOD: scored.scales.BOD.raw ?? 0,
+    BAL: scored.scales.BAL.raw ?? 0,
+    PLA: scored.scales.PLA.raw ?? 0
   };
 
-  const getRange = (t: number): 'Típico (40-59)' | 'Dificultades Moderadas (60-69)' | 'Disfunción Severa (70-80)' => {
-    if (t < 60) return 'Típico (40-59)';
-    if (t <= 69) return 'Dificultades Moderadas (60-69)';
-    return 'Disfunción Severa (70-80)';
-  };
-
-  const isInfantOrToddler = ageGroup === 'bebes_4_9' || ageGroup === '10_a_30_meses';
-  const defaultScaleLen = isInfantOrToddler ? 10 : 10;
-
-  const socT = convertToT(scaleRaw.SOC, (scaleCounts.SOC || defaultScaleLen) * 4, (scaleCounts.SOC || defaultScaleLen) * 1);
-  const visT = convertToT(scaleRaw.VIS, (scaleCounts.VIS || defaultScaleLen) * 4, (scaleCounts.VIS || defaultScaleLen) * 1);
-  const heaT = convertToT(scaleRaw.HEA, (scaleCounts.HEA || (isInfantOrToddler ? 10 : 8)) * 4, (scaleCounts.HEA || (isInfantOrToddler ? 10 : 8)) * 1);
-  const touT = convertToT(scaleRaw.TOU, (scaleCounts.TOU || (isInfantOrToddler ? 10 : 11)) * 4, (scaleCounts.TOU || (isInfantOrToddler ? 10 : 11)) * 1);
-  const tsT = convertToT(scaleRaw.TS, (scaleCounts.TS || (isInfantOrToddler ? 10 : 5)) * 4, (scaleCounts.TS || (isInfantOrToddler ? 10 : 5)) * 1);
-  const bodT = convertToT(scaleRaw.BOD, (scaleCounts.BOD || 10) * 4, (scaleCounts.BOD || 10) * 1);
-  const balT = convertToT(scaleRaw.BAL, (scaleCounts.BAL || (isInfantOrToddler ? 10 : 11)) * 4, (scaleCounts.BAL || (isInfantOrToddler ? 10 : 11)) * 1);
-  const plaT = convertToT(scaleRaw.PLA, (scaleCounts.PLA || (isInfantOrToddler ? 10 : 9)) * 4, (scaleCounts.PLA || (isInfantOrToddler ? 10 : 9)) * 1);
-  const totMaxItems = isInfantOrToddler ? 60 : 56;
-  const totT = convertToT(totRaw, totMaxItems * 4, totMaxItems * 1);
+  const toLegacyShape = (d: typeof scored.scales.SOC) => ({
+    raw: d.raw ?? 0,
+    t: d.tScore,
+    range: d.range || (d.answeredCount === 0 ? 'Sin evaluar' : d.hasStandaloneTScore ? 'Incompleto' : 'Solo suma a ST'),
+    interpretation: d.interpretation,
+    isComplete: d.isComplete,
+    hasStandaloneTScore: d.hasStandaloneTScore
+  });
 
   return {
-    answeredTotal,
-    totalQuestions: questions.length,
+    normFormKey: scored.formKey,
+    answeredTotal: scored.answeredTotal,
+    totalQuestions: scored.totalQuestions,
     scaleRaw,
-    totRaw,
+    totRaw: scored.scales.ST.raw ?? 0,
     scores: {
-      social: { raw: scaleRaw.SOC, t: socT, range: getRange(socT) },
-      vision: { raw: scaleRaw.VIS, t: visT, range: getRange(visT) },
-      hearing: { raw: scaleRaw.HEA, t: heaT, range: getRange(heaT) },
-      touch: { raw: scaleRaw.TOU, t: touT, range: getRange(touT) },
-      tasteSmell: { raw: scaleRaw.TS, t: tsT, range: getRange(tsT) },
-      bodyAwareness: { raw: scaleRaw.BOD, t: bodT, range: getRange(bodT) },
-      balanceMotion: { raw: scaleRaw.BAL, t: balT, range: getRange(balT) },
-      planningIdeas: { raw: scaleRaw.PLA, t: plaT, range: getRange(plaT) },
-      totalSensory: { raw: totRaw, t: totT, range: getRange(totT) }
+      social: toLegacyShape(scored.scales.SOC),
+      vision: toLegacyShape(scored.scales.VIS),
+      hearing: toLegacyShape(scored.scales.HEA),
+      touch: toLegacyShape(scored.scales.TOU),
+      tasteSmell: toLegacyShape(scored.scales.TS),
+      bodyAwareness: toLegacyShape(scored.scales.BOD),
+      balanceMotion: toLegacyShape(scored.scales.BAL),
+      planningIdeas: toLegacyShape(scored.scales.PLA),
+      totalSensory: toLegacyShape(scored.scales.ST)
     }
   };
 }
+
 

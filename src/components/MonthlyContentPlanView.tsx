@@ -5,6 +5,7 @@ import {
   ContentFormat, 
   ContentCategoryType 
 } from '../types';
+import { AnonymizedClinicalMarketingInsights } from '../utils/clinicalMarketingInsightsHelper';
 import { 
   ALL_MONTHLY_PLANS, 
   PLAN_MES_NOVIEMBRE 
@@ -42,9 +43,10 @@ import {
 
 interface MonthlyContentPlanViewProps {
   onSelectInquiryChannel?: () => void;
+  clinicalInsights?: AnonymizedClinicalMarketingInsights;
 }
 
-export const MonthlyContentPlanView: React.FC<MonthlyContentPlanViewProps> = () => {
+export const MonthlyContentPlanView: React.FC<MonthlyContentPlanViewProps> = ({ clinicalInsights }) => {
   // 1. Month Selector: Default to November 2026 (Active Month requested by user)
   const [selectedMonthId, setSelectedMonthId] = useState<string>(PLAN_MES_NOVIEMBRE.id);
 
@@ -97,7 +99,7 @@ export const MonthlyContentPlanView: React.FC<MonthlyContentPlanViewProps> = () 
 
   // 6. Interactive AI Niche Analyzer & Custom Content Generator
   const [generatorAudience, setGeneratorAudience] = useState<'Lactantes 0-12m (HINE / Craneometría)' | 'Preescolares 2-5 años (Marcha / Torpeza / SPM)' | 'Escolares PIE (Atención / Dispraxia)' | 'Bebés Primavera Copiapó (Calor / Coche)' | 'Adolescentes (Postura / Escoliosis)'>('Lactantes 0-12m (HINE / Craneometría)');
-  const [generatorObjective, setGeneratorObjective] = useState<'Atraer Pacientes Nuevos' | 'Vender Packs de 4 u 8 Sesiones' | 'Preventa Taller de Verano' | 'Alianza Médicos / Fonoaudiólogos' | 'Informes Escolares PIE 2027'>('Atraer Pacientes Nuevos');
+  const [generatorObjective, setGeneratorObjective] = useState<'Atraer Usuarios Nuevos' | 'Vender Packs de 4 u 8 Sesiones' | 'Preventa Taller de Verano' | 'Alianza Médicos / Fonoaudiólogos' | 'Informes Escolares PIE 2027'>('Atraer Usuarios Nuevos');
   const [generatorFormat, setGeneratorFormat] = useState<ContentFormat>('Reel');
   const [generatedDynamicPost, setGeneratedDynamicPost] = useState<ContentPlanPost | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
@@ -223,7 +225,7 @@ export const MonthlyContentPlanView: React.FC<MonthlyContentPlanViewProps> = () 
         ];
         ctaScript = '"En KinesFera Copiapó trabajamos desde el juego para que moverse sea motivo de alegría y no de frustración. Contáctanos."';
         caption = '¿Se cae con frecuencia o camina en puntillas? 🧩 La torpeza motriz no es flojera ni falta de ganas: es un sistema que necesita entrenamiento específico. Una evaluación a tiempo hace toda la diferencia.\n\n🧩 KinesFera Copiapó · Atención personalizada\n🧩 Escríbenos para agendar';
-        reason = 'Frecuencia clínica: El 28% de los pacientes de la consulta consultan por inestabilidad dinámica y dificultades de coordinación.';
+        reason = 'Frecuencia clínica: El 28% de los usuarios de la consulta consultan por inestabilidad dinámica y dificultades de coordinación.';
       }
 
       const generated: ContentPlanPost = {
@@ -233,7 +235,7 @@ export const MonthlyContentPlanView: React.FC<MonthlyContentPlanViewProps> = () 
         weekDay: 'Propuesta Personalizada IA',
         format: generatorFormat,
         topic,
-        type: generatorObjective === 'Atraer Pacientes Nuevos' ? 'You Content' : generatorObjective === 'Preventa Taller de Verano' ? 'Conversión' : 'Referidos Médicos',
+        type: generatorObjective === 'Atraer Usuarios Nuevos' ? 'You Content' : generatorObjective === 'Preventa Taller de Verano' ? 'Conversión' : 'Referidos Médicos',
         hookVariants,
         hookScript,
         needScript,
@@ -373,7 +375,7 @@ export const MonthlyContentPlanView: React.FC<MonthlyContentPlanViewProps> = () 
               ¿Por qué estos contenidos para {activePlan.monthTitle.split('·')[0].trim()}?
             </h3>
             <p className="text-xs text-slate-500 max-w-3xl">
-              Cruce automatizado entre la <strong>base real de pacientes de KinesFera</strong> (diagnósticos, edades, CRM) y el <strong>contexto estacional de Copiapó</strong> (clima, colegios, fechas críticas PIE y médicos derivadores).
+              Cruce automatizado y 100% anonimizado entre la <strong>base real de usuarios de KinesFera</strong> (objetivos, edades, logros por área) y el <strong>contexto estacional de Copiapó</strong> (clima, colegios, fechas críticas PIE y médicos derivadores).
             </p>
           </div>
 
@@ -388,32 +390,53 @@ export const MonthlyContentPlanView: React.FC<MonthlyContentPlanViewProps> = () 
         {/* 3 Pillars of Data Analysis */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
           
-          {/* Pillar 1: Datos de Pacientes y Clínica */}
+          {/* Pillar 1: Datos Anonimizados de Usuarios y Clínica */}
           <div className="p-4 bg-blue-50/70 border border-blue-200/80 rounded-2xl space-y-2.5">
             <div className="flex items-center gap-2 text-blue-900 font-extrabold text-xs">
               <Stethoscope className="w-4 h-4 text-blue-600" />
-              <span>1. Datos de Pacientes (Kinesfera)</span>
+              <span>1. Pulso Clínico Anónimo (En Vivo)</span>
             </div>
             <p className="text-slate-700 text-[11px] leading-relaxed">
-              {activePlan.nicheAnalysisSummary.clinicDataFindings}
+              {clinicalInsights && clinicalInsights.totalUsers > 0
+                ? `Base conectada: ${clinicalInsights.totalUsers} usuarios (${clinicalInsights.ageCohorts.infants0to2} lactantes, ${clinicalInsights.ageCohorts.preschoolers2to5} preescolares, ${clinicalInsights.ageCohorts.schoolers6plus} escolares) y ${clinicalInsights.totalSessionsLogged} sesiones registradas sin exposición de identidad.`
+                : activePlan.nicheAnalysisSummary.clinicDataFindings}
             </p>
             <div className="pt-2 border-t border-blue-200/60 text-[10px] space-y-1 text-blue-950 font-medium">
-              <div className="flex justify-between">
-                <span>• TEA & Trastornos Sensoriales (SPM):</span>
-                <strong className="font-bold">34% de fichas</strong>
-              </div>
-              <div className="flex justify-between">
-                <span>• TDAH & Inestabilidad Postural:</span>
-                <strong className="font-bold">28% de fichas</strong>
-              </div>
-              <div className="flex justify-between">
-                <span>• Lactantes & HINE (Tortícolis/Plagio):</span>
-                <strong className="font-bold">22% de fichas</strong>
-              </div>
+              {clinicalInsights && clinicalInsights.totalAreaOutcomesLogged > 0 ? (
+                <>
+                  <div className="flex justify-between">
+                    <span>• Registro de áreas que mejoran:</span>
+                    <strong className="font-bold text-emerald-700">{clinicalInsights.outcomeSummary.improvedPct}% Mejoró</strong>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>• Pautas adaptativas hogar generadas:</span>
+                    <strong className="font-bold">{clinicalInsights.adaptivePlansCount} pautas</strong>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>• Talleres grupales activos:</span>
+                    <strong className="font-bold">{clinicalInsights.workshopSummary.activeGroups} grupos</strong>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="flex justify-between">
+                    <span>• TEA & Regulación Sensoriomotriz (SPM):</span>
+                    <strong className="font-bold">34% de fichas</strong>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>• TDAH & Inestabilidad Postural:</span>
+                    <strong className="font-bold">28% de fichas</strong>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>• Lactantes & HINE (Tortícolis/Plagio):</span>
+                    <strong className="font-bold">22% de fichas</strong>
+                  </div>
+                </>
+              )}
             </div>
           </div>
 
-          {/* Pillar 2: Tendencias de Pacientes y Familias */}
+          {/* Pillar 2: Tendencias de Usuarios y Familias */}
           <div className="p-4 bg-indigo-50/70 border border-indigo-200/80 rounded-2xl space-y-2.5">
             <div className="flex items-center gap-2 text-indigo-900 font-extrabold text-xs">
               <Users className="w-4 h-4 text-indigo-600" />
@@ -490,7 +513,7 @@ export const MonthlyContentPlanView: React.FC<MonthlyContentPlanViewProps> = () 
               Generar Propuesta Adicional Cruzando Datos de la Clínica
             </h3>
             <p className="text-xs text-indigo-200 max-w-2xl">
-              ¿Viste un caso particular en consulta hoy o tienes una necesidad comercial urgente? El motor cruza el perfil del paciente con el contexto de Copiapó para redactar un guión exacto listo para grabar.
+              ¿Viste un caso particular en consulta hoy o tienes una necesidad comercial urgente? El motor cruza el perfil anónimo del usuario con el contexto de Copiapó para redactar un guión exacto listo para grabar.
             </p>
           </div>
 
@@ -516,7 +539,7 @@ export const MonthlyContentPlanView: React.FC<MonthlyContentPlanViewProps> = () 
         {/* Generator Controls */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
           <div>
-            <label className="font-bold text-indigo-200 block mb-1">1. Perfil / Grupo de Pacientes</label>
+            <label className="font-bold text-indigo-200 block mb-1">1. Perfil / Grupo de Usuarios</label>
             <select
               value={generatorAudience}
               onChange={e => setGeneratorAudience(e.target.value as any)}
@@ -537,7 +560,7 @@ export const MonthlyContentPlanView: React.FC<MonthlyContentPlanViewProps> = () 
               onChange={e => setGeneratorObjective(e.target.value as any)}
               className="w-full px-3 py-2 rounded-xl bg-white/10 border border-white/20 text-white font-medium outline-hidden"
             >
-              <option value="Atraer Pacientes Nuevos" className="bg-slate-900 text-white">Atraer Pacientes Nuevos (Evaluación)</option>
+              <option value="Atraer Usuarios Nuevos" className="bg-slate-900 text-white">Atraer Usuarios Nuevos (Evaluación)</option>
               <option value="Vender Packs de 4 u 8 Sesiones" className="bg-slate-900 text-white">Vender Packs de Sesiones</option>
               <option value="Preventa Taller de Verano" className="bg-slate-900 text-white">Preventa Taller de Verano</option>
               <option value="Informes Escolares PIE 2027" className="bg-slate-900 text-white">Informes Escolares PIE 2027</option>

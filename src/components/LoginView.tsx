@@ -280,7 +280,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                   <span>Seguridad por Usuario</span>
                 </span>
                 <p className="text-[11px] text-slate-500 leading-snug">
-                  Reglas de seguridad Firestore verificadas: solo tú puedes leer y modificar las fichas de tus pacientes.
+                  Reglas de seguridad Firestore verificadas: solo tú puedes leer y modificar las fichas de tus usuarios.
                 </p>
               </div>
 

@@ -5,7 +5,12 @@ import {
   ClinicalEvaluations, 
   ProgressNote, 
   ComprehensiveReport, 
-  SessionResult 
+  SessionResult,
+  ProgressReportRecord,
+  AdaptiveWeeklyPlanRecord,
+  PsychomotorWorkshopGroup,
+  PsychomotorParticipant,
+  PsychomotorWorkshopSession
 } from '../types';
 import { calculatePatientAge } from '../utils/ageHelper';
 import { 
@@ -37,13 +42,18 @@ interface NicheTrendsAndIntelligenceHubProps {
   evaluationsData: Record<string, ClinicalEvaluations>;
   progressNotes: ProgressNote[];
   comprehensiveReports: ComprehensiveReport[];
+  progressReports?: ProgressReportRecord[];
+  adaptiveWeeklyPlans?: AdaptiveWeeklyPlanRecord[];
+  workshopGroups?: PsychomotorWorkshopGroup[];
+  workshopParticipants?: PsychomotorParticipant[];
+  workshopSessions?: PsychomotorWorkshopSession[];
   sessionHistory?: SessionResult[];
 }
 
 interface TrendArticle {
   id: string;
   title: string;
-  category: 'Neurodesarrollo' | 'Psicomotricidad' | 'Integración Sensorial' | 'Craneometría' | 'Inclusión & PIE';
+  category: 'Neurodesarrollo' | 'Psicomotricidad' | 'Psicomotricidad y Regulación' | 'Craneometría' | 'Inclusión & PIE';
   summary: string;
   clinicalImpact: string;
   actionablePearl: string;
@@ -75,7 +85,7 @@ const NICHE_TRENDS_LIBRARY: TrendArticle[] = [
   {
     id: 'trend-3',
     title: 'Desregulación Sensoriomotriz en Primera Infancia por Exposición a Pantallas',
-    category: 'Integración Sensorial',
+    category: 'Psicomotricidad y Regulación',
     summary: 'El aumento de tiempo sedentario frente a pantallas en menores de 4 años genera privación vestibular y propioceptiva, manifestándose en hipotonía funcional, marcha en puntillas idiopática, labilidad atencional e irritabilidad sensorial en SPM-2.',
     clinicalImpact: 'Los niños no presentan patología neurológica central, sino "sedentarismo sensorio-motor". Responden exponencialmente a circuitos de carga y desafío vestibular.',
     actionablePearl: 'Prescribir la "dieta sensoriomotriz": 60 minutos diarios de juego en suelo con sentido, balanceos, trepa y suspensión antes de cualquier derivación farmacológica.',
@@ -120,6 +130,11 @@ export const NicheTrendsAndIntelligenceHub: React.FC<NicheTrendsAndIntelligenceH
   evaluationsData,
   progressNotes,
   comprehensiveReports,
+  progressReports = [],
+  adaptiveWeeklyPlans = [],
+  workshopGroups = [],
+  workshopParticipants = [],
+  workshopSessions = [],
   sessionHistory = []
 }) => {
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
@@ -215,7 +230,7 @@ export const NicheTrendsAndIntelligenceHub: React.FC<NicheTrendsAndIntelligenceH
               Nutrición de Datos & Tendencias Clínicas del Nicho
             </h2>
             <p className="text-xs text-teal-100/90 leading-relaxed">
-              La plataforma compila automáticamente el progreso y evolución de los niños atendidos en Kinesfera, integrándolos con las últimas tendencias basadas en evidencia en neurodesarrollo, integración sensorial y psicomotricidad vivenciada.
+              La plataforma compila automáticamente el progreso y evolución de los niños atendidos en Kinesfera, integrándolos con las últimas tendencias basadas en evidencia en neurodesarrollo, regulación sensoriomotriz y psicomotricidad vivenciada.
             </p>
           </div>
 
@@ -259,7 +274,7 @@ export const NicheTrendsAndIntelligenceHub: React.FC<NicheTrendsAndIntelligenceH
             
             <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-2xs space-y-1">
               <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
-                Pacientes en Seguimiento
+                Usuarios en Seguimiento
               </span>
               <div className="flex items-baseline gap-2">
                 <span className="text-2xl font-black text-slate-900">{cohortMetrics.totalPatients}</span>
@@ -272,14 +287,14 @@ export const NicheTrendsAndIntelligenceHub: React.FC<NicheTrendsAndIntelligenceH
 
             <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-2xs space-y-1">
               <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
-                Sesiones Registradas
+                Sesiones & Progreso
               </span>
               <div className="flex items-baseline gap-2">
                 <span className="text-2xl font-black text-indigo-700">{cohortMetrics.totalNotes}</span>
-                <span className="text-xs text-indigo-600 font-semibold">notas clínicas</span>
+                <span className="text-xs text-indigo-600 font-semibold">sesiones</span>
               </div>
               <p className="text-[11px] text-slate-500">
-                Evolución diaria y seguimiento
+                {progressReports.length} informes progreso · {adaptiveWeeklyPlans.length} pautas hogar
               </p>
             </div>
 
@@ -315,7 +330,7 @@ export const NicheTrendsAndIntelligenceHub: React.FC<NicheTrendsAndIntelligenceH
               <div className="flex items-center justify-between border-b border-slate-100 pb-3">
                 <h3 className="font-bold text-slate-900 text-sm flex items-center gap-2">
                   <Baby className="w-4 h-4 text-teal-600" />
-                  <span>Pacientes que Nutren la Plataforma</span>
+                  <span>Usuarios que Nutren la Plataforma</span>
                 </h3>
                 <span className="text-xs text-slate-500 font-medium">
                   {patients.length} registrado{patients.length === 1 ? '' : 's'}
@@ -325,7 +340,7 @@ export const NicheTrendsAndIntelligenceHub: React.FC<NicheTrendsAndIntelligenceH
               {patients.length === 0 ? (
                 <div className="p-8 text-center text-slate-400 space-y-2">
                   <Baby className="w-8 h-8 mx-auto opacity-50" />
-                  <p className="text-xs">No hay pacientes registrados aún.</p>
+                  <p className="text-xs">No hay usuarios registrados aún.</p>
                 </div>
               ) : (
                 <div className="space-y-3 max-h-96 overflow-y-auto pr-1">
@@ -397,7 +412,7 @@ export const NicheTrendsAndIntelligenceHub: React.FC<NicheTrendsAndIntelligenceH
                     <span>Perfil Psicomotor y Coordinación Global</span>
                   </strong>
                   <p className="text-slate-600 text-[11px] leading-relaxed">
-                    Los pacientes evaluados muestran mayor necesidad de estímulo en <strong>equilibrio dinámico monopodal</strong> y <strong>disociación de praxia global</strong>. La respuesta al juego libre guiado en suelo ha demostrado acelerar el ajuste postural anticipatorio.
+                    Los usuarios evaluados muestran mayor necesidad de estímulo en <strong>equilibrio dinámico monopodal</strong> y <strong>disociación de praxia global</strong>. La respuesta al juego libre guiado en suelo ha demostrado acelerar el ajuste postural anticipatorio.
                   </p>
                 </div>
 
@@ -414,10 +429,10 @@ export const NicheTrendsAndIntelligenceHub: React.FC<NicheTrendsAndIntelligenceH
                 <div className="p-3 bg-indigo-50/60 border border-indigo-200 rounded-xl space-y-1">
                   <strong className="text-indigo-900 flex items-center gap-1.5 font-bold">
                     <GraduationCap className="w-3.5 h-3.5 text-indigo-600" />
-                    <span>Articulación Escolar y Familiar</span>
+                    <span>Talleres Grupales & Adherencia Familiar</span>
                   </strong>
                   <p className="text-slate-600 text-[11px] leading-relaxed">
-                    La entrega de fichas de práctica semanales con rutinas de juego domiciliarias aumenta la adherencia terapéutica un 80% en comparación con indicaciones solo verbales.
+                    Talleres activos: <strong>{workshopGroups.filter(g => g.status === 'activo').length}</strong> ({workshopParticipants.length} inscritos, {workshopSessions.length} sesiones). La entrega de pautas semanales adaptativas para el hogar fortalece la continuidad entre sesiones.
                   </p>
                 </div>
 
@@ -448,7 +463,7 @@ export const NicheTrendsAndIntelligenceHub: React.FC<NicheTrendsAndIntelligenceH
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto">
-              {['all', 'Neurodesarrollo', 'Psicomotricidad', 'Integración Sensorial', 'Craneometría', 'Inclusión & PIE'].map(cat => (
+              {['all', 'Neurodesarrollo', 'Psicomotricidad', 'Psicomotricidad y Regulación', 'Craneometría', 'Inclusión & PIE'].map(cat => (
                 <button
                   key={cat}
                   onClick={() => setSelectedCategory(cat)}

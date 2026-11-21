@@ -1,12 +1,18 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { 
-  User, 
-  PatientAnamnesis, 
-  ClinicalEvaluations, 
-  ProgressNote, 
-  WeeklyHomePracticePackage 
+import {
+  AdaptiveWeeklyPlanRecord,
+  ClinicalEvaluations,
+  PatientAnamnesis,
+  ProgressNote,
+  SessionPerformanceRating,
+  User
 } from '../types';
-import { calculatePatientAge } from '../utils/ageHelper';
+import { calculatePatientAge, formatDateDMY } from '../utils/ageHelper';
+import {
+  buildAdaptivePlanWhatsAppMessage,
+  generateAdaptiveWeeklyPlan
+} from '../utils/adaptiveWeeklyPlanHelper';
+import { sanitizeFamilyLanguage } from '../utils/progressReportHelper';
 import { CompanyDocumentHeader } from './CompanyDocumentHeader';
 import { 
   Phone, 
@@ -43,6 +49,8 @@ interface WeeklyHomePracticeModalProps {
   evaluations?: ClinicalEvaluations;
   progressNotes: ProgressNote[];
   selectedNoteId?: string;
+  adaptivePlans?: AdaptiveWeeklyPlanRecord[];
+  onSaveAdaptivePlan?: (plan: AdaptiveWeeklyPlanRecord) => Promise<void> | void;
   clinicianName?: string;
   clinicianSpecialty?: string;
   clinicianInstitution?: string;
@@ -56,6 +64,8 @@ export const WeeklyHomePracticeModal: React.FC<WeeklyHomePracticeModalProps> = (
   evaluations,
   progressNotes,
   selectedNoteId,
+  adaptivePlans = [],
+  onSaveAdaptivePlan,
   clinicianName,
   clinicianSpecialty,
   clinicianInstitution,
@@ -89,7 +99,7 @@ export const WeeklyHomePracticeModal: React.FC<WeeklyHomePracticeModalProps> = (
     return targetPhone.replace(/\D/g, '');
   }, [targetPhone]);
 
-  // Latest progress note
+  // Latest / selected progress note and previous saved adaptive plan
   const patientNotes = useMemo(() => {
     return progressNotes.filter(n => n.patientId === patient.id);
   }, [progressNotes, patient.id]);
@@ -102,154 +112,74 @@ export const WeeklyHomePracticeModal: React.FC<WeeklyHomePracticeModalProps> = (
     return patientNotes[0] || null;
   }, [selectedNoteId, patientNotes]);
 
-  // Dynamic Weekly Activities State
-  const defaultActivities = useMemo(() => {
-    const diag = (patient.diagnosis || anamnesis?.consultationReason || '').toLowerCase();
-    const isUnder3 = !ageInfo.isOlderThanThree;
+  const previousSavedPlan = useMemo(() => {
+    return [...adaptivePlans]
+      .filter(p => p.patientId === patient.id)
+      .sort((a, b) => (b.generatedDate || '').localeCompare(a.generatedDate || ''))[0] || null;
+  }, [adaptivePlans, patient.id]);
 
-    if (isUnder3) {
-      // Under 3 years activities (Lactantes / Estimulación Temprana)
-      return [
-        {
-          id: 'act-1',
-          dayLabel: 'Diario (Lunes a Domingo)',
-          title: 'Tummy Time & Simetría Cervical',
-          description: 'Colocar al bebé boca abajo sobre el pecho de papá/mamá o colchoneta firme durante 5 a 8 minutos, usando sonajero o espejo a la altura de sus ojos para estimular el giro activo de la cabeza.',
-          durationMinutes: 10,
-          recommendedFrequency: '2 a 3 veces al día',
-          sensoryOrMotorFocus: 'Control cefálico y prevención de asimetría postural',
-          homeMaterialsNeeded: 'Colchoneta limpia, juguete con sonido o espejo'
-        },
-        {
-          id: 'act-2',
-          dayLabel: 'Lunes, Miércoles y Viernes',
-          title: 'El Rodillo Mágico (Transición de Sedente a Cuatro Puntos)',
-          description: 'Hacer rodar al bebé suavemente sobre una toalla enrollada o cojín tubular facilitando que apoye las palmas abiertas y cargue peso sobre sus bracitos sin forzar.',
-          durationMinutes: 10,
-          recommendedFrequency: '1 vez al día',
-          sensoryOrMotorFocus: 'Carga de peso en miembros superiores y equilibrio en tronco',
-          homeMaterialsNeeded: 'Toalla de baño enrollada'
-        },
-        {
-          id: 'act-3',
-          dayLabel: 'Martes, Jueves y Sábado',
-          title: 'Juego de Alcance en Sedente Asistido',
-          description: 'Sentado en el suelo con apoyo de las piernas de la mamá, ofrecerle objetos a diferentes alturas (arriba, derecha, izquierda) para que incline su tronco y vuelva al centro.',
-          durationMinutes: 12,
-          recommendedFrequency: '1 vez al día',
-          sensoryOrMotorFocus: 'Reacciones de enderezamiento y agarre bimanual',
-          homeMaterialsNeeded: 'Cubos de colores o pelotas suaves'
-        }
-      ];
-    } else {
-      // Over 3 years activities (Jardín / Escuela / Psicomotricidad)
-      if (diag.includes('tea') || diag.includes('autista') || diag.includes('sensorial')) {
-        return [
-          {
-            id: 'act-1',
-            dayLabel: 'Diario (Lunes a Domingo)',
-            title: 'La Oruga en la Alfombra (Presión Profunda & Regulación)',
-            description: 'Envolver al niño de forma entretenida entre dos frazadas o cojines grandes (haciendo un "sandwich") aplicando presión firme y constante con las manos para calmar la desregulación motora.',
-            durationMinutes: 10,
-            recommendedFrequency: '1 vez al día (ideal antes de dormir)',
-            sensoryOrMotorFocus: 'Propiocepción y modulación del sistema nervioso',
-            homeMaterialsNeeded: 'Frazada pesada o 2 cojines del sillón'
-          },
-          {
-            id: 'act-2',
-            dayLabel: 'Lunes, Miércoles y Viernes',
-            title: 'El Circuito de Lava (Equilibrio y Apoyo Unipodal)',
-            description: 'Poner 4 cojines en el suelo separados por 30 cm. El niño debe pasar de un cojín al otro sin tocar el suelo ("la lava"), manteniendo el equilibrio durante 3 segundos en cada estación.',
-            durationMinutes: 15,
-            recommendedFrequency: '1 vez al día',
-            sensoryOrMotorFocus: 'Equilibrio estático/dinámico y praxia motriz global',
-            homeMaterialsNeeded: 'Cojines y cinta de enmascarar en el piso'
-          },
-          {
-            id: 'act-3',
-            dayLabel: 'Martes, Jueves y Sábado',
-            title: 'Empuje de la Muralla del Gigante (Fuerza Isométrica)',
-            description: 'De pie frente a una pared firme, apoyar las palmas con codos semiflexionados y empujar con toda su fuerza durante 10 segundos, descansando 5 segundos (repetir 5 veces).',
-            durationMinutes: 8,
-            recommendedFrequency: '2 veces al día (antes de tareas escolares)',
-            sensoryOrMotorFocus: 'Descarga muscular, conciencia corporal y atención',
-            homeMaterialsNeeded: 'Pared despejada en casa'
-          }
-        ];
-      } else {
-        return [
-          {
-            id: 'act-1',
-            dayLabel: 'Lunes, Miércoles y Viernes',
-            title: 'Sentadillas de Carga Bipedestada (Fuerza y Apoyo Plantar)',
-            description: 'Agacharse despacio doblando rodillas como si se sentara en una roca imaginaria, manteniendo la planta del pie completamente apoyada en el suelo sin elevar los talones (8 a 10 repeticiones).',
-            durationMinutes: 10,
-            recommendedFrequency: '1 vez al día',
-            sensoryOrMotorFocus: 'Fuerza de cuádriceps, dorsiflexión de tobillo y alineación',
-            homeMaterialsNeeded: 'Silla baja o colchoneta'
-          },
-          {
-            id: 'act-2',
-            dayLabel: 'Martes, Jueves y Sábado',
-            title: 'Marcha de Talones y Puntas (Control Sensorio-Motor de Tobillo)',
-            description: 'Caminar sobre una línea dibujada en el suelo 10 pasos apoyando solo los talones, y luego 10 pasos apoyando toda la planta con flexión activa de tobillo para regular la marcha.',
-            durationMinutes: 10,
-            recommendedFrequency: '1 vez al día',
-            sensoryOrMotorFocus: 'Propiocepción podal y coordinación dinámica',
-            homeMaterialsNeeded: 'Cinta adhesiva de papel en el pasillo'
-          },
-          {
-            id: 'act-3',
-            dayLabel: 'Diario (Lunes a Domingo)',
-            title: 'Equilibrio en un Pie (El Flamenco Valiente)',
-            description: 'Levantar un pie apoyando la planta en la pantorrilla contraria y contar hasta 5 sin caerse. Repetir 3 veces con cada pierna frente a un espejo.',
-            durationMinutes: 8,
-            recommendedFrequency: '2 veces al día',
-            sensoryOrMotorFocus: 'Estabilidad de pelvis y control postural dinámico',
-            homeMaterialsNeeded: 'Espejo de pared o pasillo despejado'
-          }
-        ];
-      }
-    }
-  }, [patient.diagnosis, anamnesis?.consultationReason, ageInfo.isOlderThanThree]);
-
-  const [activities, setActivities] = useState(defaultActivities);
-
-  // Sync default activities when patient changes
-  useEffect(() => {
-    setActivities(defaultActivities);
-  }, [defaultActivities]);
-
-  // Primary Goal
-  const [weeklyGoal, setWeeklyGoal] = useState(() => {
-    return evaluations?.therapeuticGoalsShortTerm || 'Consolidar el equilibrio y control postural en las actividades de la vida diaria.';
-  });
-
-  // Recent Progress Text
-  const [progressHighlight, setProgressHighlight] = useState(() => {
-    if (selectedNote) {
-      return `Sesión del ${selectedNote.date}: ${selectedNote.notes}`;
-    }
-    return '¡Excelente compromiso y avances observados en la sesión kinésica de esta semana!';
-  });
-
-  // School recommendations (if > 3 years)
-  const defaultSchoolNotes = useMemo(() => {
-    if (!ageInfo.isOlderThanThree) {
-      return 'Por ser menor de 3 años, el enfoque es 100% domiciliario y de estimulación temprana con la familia. (Si asiste a sala cuna, indicar cambio de posición cada 30 min y juego libre en colchoneta).';
-    }
-    return evaluations?.schoolRecommendations || 
-      '1. Permitir pausas de movimiento cada 30 minutos (levantarse a botar un papel o estirar bracitos).\n2. Favorecer asiento con pies bien apoyados en el suelo (usar una caja bajo los pies si la silla queda alta).\n3. En educación física y recreos, supervisar juegos con desniveles y dar apoyos visuales claros.';
-  }, [ageInfo.isOlderThanThree, evaluations?.schoolRecommendations]);
-
-  const [schoolRecommendationsText, setSchoolRecommendationsText] = useState(defaultSchoolNotes);
-
-  // Custom Kinesiology notes for the family
-  const [familyNote, setFamilyNote] = useState(
-    'Recuerden que la constancia y el juego positivo valen más que la perfección. 10 a 15 minutos diarios compartidos en familia generan los cambios reales en su sistema nervioso.'
+  const adaptiveDraft = useMemo(
+    () =>
+      generateAdaptiveWeeklyPlan({
+        patient,
+        anamnesis,
+        evaluations,
+        sourceNote: selectedNote,
+        recentNotes: patientNotes,
+        previousPlan: previousSavedPlan,
+        clinicianName
+      }),
+    [patient, anamnesis, evaluations, selectedNote, patientNotes, previousSavedPlan, clinicianName]
   );
 
-  // Copied alert
+  const [activities, setActivities] = useState(() =>
+    adaptiveDraft.activities.map(a => ({
+      ...a,
+      sensoryOrMotorFocus: a.motorFocus
+    }))
+  );
+  const [weeklyGoal, setWeeklyGoal] = useState(adaptiveDraft.primaryWeeklyGoal);
+  const [progressHighlight, setProgressHighlight] = useState(
+    selectedNote
+      ? `Sesión del ${formatDateDMY(selectedNote.date)}: ${sanitizeFamilyLanguage(selectedNote.notes)}`
+      : adaptiveDraft.kinesiologistNotes
+  );
+  const [schoolRecommendationsText, setSchoolRecommendationsText] = useState(
+    adaptiveDraft.schoolRecommendations ||
+      (ageInfo.isOlderThanThree
+        ? '1. Permitir pausas de movimiento cada 30 minutos.\n2. Mantener pies apoyados en silla y escritorio.'
+        : 'Por ser menor de 3 años, el enfoque es 100% en casa junto a su familia.')
+  );
+  const [familyNote, setFamilyNote] = useState(adaptiveDraft.homeEnvironmentTips.join(' '));
+  const [planSaveStatus, setPlanSaveStatus] = useState<string | null>(null);
+  const [savingPlan, setSavingPlan] = useState(false);
+
+  // Sync adaptive draft whenever modal opens or source session changes
+  useEffect(() => {
+    if (!isOpen) return;
+    setWeekNumber(adaptiveDraft.weekNumber);
+    setActivities(
+      adaptiveDraft.activities.slice(0, 5).map(a => ({
+        ...a,
+        sensoryOrMotorFocus: a.motorFocus
+      }))
+    );
+    setWeeklyGoal(adaptiveDraft.primaryWeeklyGoal);
+    setProgressHighlight(
+      selectedNote
+        ? `Sesión del ${formatDateDMY(selectedNote.date)}: ${sanitizeFamilyLanguage(selectedNote.notes)}`
+        : adaptiveDraft.kinesiologistNotes
+    );
+    setSchoolRecommendationsText(
+      adaptiveDraft.schoolRecommendations ||
+        (ageInfo.isOlderThanThree
+          ? '1. Permitir pausas de movimiento cada 30 minutos.\n2. Favorecer pies bien apoyados en el suelo.'
+          : 'Por su etapa temprana (< 3 años), priorizamos juego breve en casa con materiales cotidianos.')
+    );
+    setFamilyNote(adaptiveDraft.homeEnvironmentTips.join(' '));
+    setPlanSaveStatus(null);
+  }, [isOpen, adaptiveDraft, selectedNote, ageInfo.isOlderThanThree]);
+
   const [isCopied, setIsCopied] = useState(false);
   const handleCopyText = (text: string) => {
     navigator.clipboard.writeText(text);
@@ -257,59 +187,54 @@ export const WeeklyHomePracticeModal: React.FC<WeeklyHomePracticeModalProps> = (
     setTimeout(() => setIsCopied(false), 2500);
   };
 
-  // Build Formatted WhatsApp Message
-  const whatsappMessage = useMemo(() => {
-    const prof = clinicianName || 'Klgo. Aldo Olivares · KinesFera';
-    const childFirst = patient.firstName;
+  const currentPlanRecord: AdaptiveWeeklyPlanRecord = useMemo(() => {
+    const mappedActs = activities.slice(0, 5).map(a => ({
+      id: a.id,
+      area: a.area || 'Psicomotricidad y movimiento',
+      dayLabel: a.dayLabel,
+      title: sanitizeFamilyLanguage(a.title),
+      description: sanitizeFamilyLanguage(a.description),
+      durationMinutes: a.durationMinutes,
+      recommendedFrequency: a.recommendedFrequency,
+      motorFocus: sanitizeFamilyLanguage(a.sensoryOrMotorFocus || a.motorFocus || ''),
+      homeMaterialsNeeded: a.homeMaterialsNeeded,
+      adaptationStatus: (a.adaptationStatus || 'Se mantuvo') as SessionPerformanceRating,
+      adaptationReason: sanitizeFamilyLanguage(
+        a.adaptationReason || 'Adaptada según la sesión más reciente con materiales del hogar.'
+      )
+    }));
 
-    let msg = `Hola estimada/o *${caregiverName}*, te saluda *${prof}* de *Centro Clínico KinesFera* 🧩.\n\n`;
-    msg += `Te comparto el *Reporte Semanal & Pauta de Práctica en el Hogar* para *${patient.firstName} ${patient.lastName}* (${ageInfo.ageText}):\n\n`;
-    
-    msg += `🎯 *OBJETIVO PRIORITARIO DE LA SEMANA:*\n`;
-    msg += `${weeklyGoal}\n\n`;
-
-    if (progressHighlight) {
-      msg += `⭐ *AVANCE REGISTRADO EN SESIÓN:*\n`;
-      msg += `${progressHighlight}\n\n`;
-    }
-
-    msg += `📋 *EJERCICIOS & JUEGOS PARA PRACTICAR EN CASA:*\n`;
-    activities.forEach((act, idx) => {
-      msg += `*${idx + 1}. ${act.title}* (${act.dayLabel || 'Semanal'})\n`;
-      msg += `• *Cómo hacerlo:* ${act.description}\n`;
-      msg += `• *Frecuencia:* ${act.recommendedFrequency} (~${act.durationMinutes} min)\n`;
-      msg += `• *Materiales:* ${act.homeMaterialsNeeded}\n\n`;
-    });
-
-    if (ageInfo.isOlderThanThree) {
-      msg += `🏫 *PAUTAS PARA EL JARDÍN / ESCUELA (> 3 años):*\n`;
-      msg += `${schoolRecommendationsText}\n\n`;
-    } else {
-      msg += `🍼 *ENFOQUE EN EL HOGAR (< 3 años):*\n`;
-      msg += `Por su edad, concentramos toda la práctica jugando en casa con papá y mamá sobre colchonetas limpias.\n\n`;
-    }
-
-    msg += `💡 *RECOMENDACIÓN KINÉSICA:*\n`;
-    msg += `${familyNote}\n\n`;
-
-    msg += `¡Cualquier duda o video que quieran compartirme de su práctica en casa, me lo envían por aquí! Nos vemos en la próxima sesión. 👏🧩`;
-
-    return msg;
+    const draftObj: AdaptiveWeeklyPlanRecord = {
+      ...adaptiveDraft,
+      weekNumber,
+      primaryWeeklyGoal: sanitizeFamilyLanguage(weeklyGoal),
+      activities: mappedActs,
+      schoolRecommendations: ageInfo.isOlderThanThree
+        ? sanitizeFamilyLanguage(schoolRecommendationsText)
+        : undefined,
+      kinesiologistNotes: sanitizeFamilyLanguage(progressHighlight),
+      homeEnvironmentTips: [sanitizeFamilyLanguage(familyNote)].filter(Boolean),
+      whatsappFormattedMessage: ''
+    };
+    draftObj.whatsappFormattedMessage = buildAdaptivePlanWhatsAppMessage(
+      draftObj,
+      clinicianName || 'Equipo Centro Clínico Kinesfera'
+    );
+    return draftObj;
   }, [
-    caregiverName, 
-    clinicianName, 
-    patient.firstName, 
-    patient.lastName, 
-    ageInfo.ageText, 
-    ageInfo.isOlderThanThree, 
-    weeklyGoal, 
-    progressHighlight, 
-    activities, 
-    schoolRecommendationsText, 
-    familyNote
+    activities,
+    adaptiveDraft,
+    weekNumber,
+    weeklyGoal,
+    ageInfo.isOlderThanThree,
+    schoolRecommendationsText,
+    progressHighlight,
+    familyNote,
+    clinicianName
   ]);
 
-  // Generate WhatsApp Direct Send Link
+  const whatsappMessage = currentPlanRecord.whatsappFormattedMessage;
+
   const whatsappDirectUrl = useMemo(() => {
     const encoded = encodeURIComponent(whatsappMessage);
     if (cleanPhone) {
@@ -318,22 +243,47 @@ export const WeeklyHomePracticeModal: React.FC<WeeklyHomePracticeModalProps> = (
     return `https://api.whatsapp.com/send?text=${encoded}`;
   }, [cleanPhone, whatsappMessage]);
 
-  // Print PDF handler
   const handlePrint = () => {
     window.print();
   };
 
-  // Add / Remove activity handlers in Customize tab
+  const handleSaveCloudPlan = async () => {
+    if (!onSaveAdaptivePlan) return;
+    setSavingPlan(true);
+    setPlanSaveStatus(null);
+    try {
+      await onSaveAdaptivePlan({
+        ...currentPlanRecord,
+        updatedAt: new Date().toISOString()
+      });
+      setPlanSaveStatus('✓ Pauta Semanal Adaptativa guardada en Firestore.');
+      setTimeout(() => setPlanSaveStatus(null), 4000);
+    } catch (err: any) {
+      setPlanSaveStatus(`✗ Error al guardar pauta: ${err?.message || 'Error desconocido'}`);
+    } finally {
+      setSavingPlan(false);
+    }
+  };
+
   const handleAddActivity = () => {
+    if (activities.length >= 5) {
+      setPlanSaveStatus('Máximo 5 actividades por semana para mantener la pauta práctica para la familia.');
+      setTimeout(() => setPlanSaveStatus(null), 3500);
+      return;
+    }
     const newAct = {
       id: `act-${Date.now()}`,
-      dayLabel: 'Lunes a Domingo',
-      title: 'Nuevo Ejercicio para el Hogar',
-      description: 'Describe aquí el juego o ejercicio paso a paso...',
-      durationMinutes: 10,
-      recommendedFrequency: '1 vez al día',
-      sensoryOrMotorFocus: 'Coordinación y control',
-      homeMaterialsNeeded: 'Materiales simples de casa'
+      area: 'Psicomotricidad y movimiento',
+      dayLabel: '3–4 veces por semana',
+      title: 'Nuevo Juego con Materiales Caseros',
+      description: 'Describe aquí la actividad breve y positiva para casa...',
+      durationMinutes: 8,
+      recommendedFrequency: '4 veces por semana',
+      motorFocus: 'Coordinación y control postural',
+      sensoryOrMotorFocus: 'Coordinación y control postural',
+      homeMaterialsNeeded: 'Cojines, botella con agua o cinta de papel',
+      adaptationStatus: 'Se mantuvo' as SessionPerformanceRating,
+      adaptationReason: 'Actividad agregada manualmente en cierre de sesión.'
     };
     setActivities([...activities, newAct]);
   };
@@ -343,7 +293,7 @@ export const WeeklyHomePracticeModal: React.FC<WeeklyHomePracticeModalProps> = (
   };
 
   const handleUpdateActivity = (id: string, field: string, value: any) => {
-    setActivities(activities.map(a => a.id === id ? { ...a, [field]: value } : a));
+    setActivities(activities.map(a => (a.id === id ? { ...a, [field]: value } : a)));
   };
 
   if (!isOpen) return null;
@@ -533,7 +483,19 @@ export const WeeklyHomePracticeModal: React.FC<WeeklyHomePracticeModalProps> = (
                   💡 Tip: Puedes adjuntar la Ficha en PDF después de enviar el mensaje en el mismo chat de WhatsApp.
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {onSaveAdaptivePlan && (
+                    <button
+                      type="button"
+                      onClick={handleSaveCloudPlan}
+                      disabled={savingPlan}
+                      className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer shadow-xs disabled:opacity-60"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>{savingPlan ? 'Guardando...' : 'Guardar Pauta Adaptativa'}</span>
+                    </button>
+                  )}
+
                   <button
                     onClick={() => setActiveModalTab('printable_pdf')}
                     className="px-3.5 py-2 rounded-xl bg-blue-50 text-blue-700 hover:bg-blue-100 font-bold text-xs flex items-center gap-1.5 cursor-pointer transition-colors"
@@ -554,6 +516,12 @@ export const WeeklyHomePracticeModal: React.FC<WeeklyHomePracticeModalProps> = (
                   </a>
                 </div>
               </div>
+
+              {planSaveStatus && (
+                <div className="px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-bold">
+                  {planSaveStatus}
+                </div>
+              )}
 
             </div>
           )}
@@ -596,15 +564,15 @@ export const WeeklyHomePracticeModal: React.FC<WeeklyHomePracticeModalProps> = (
                 {/* Official Company Document Header with Logo Option */}
                 <CompanyDocumentHeader
                   documentTitle="Ficha Semanal de Práctica en el Hogar"
-                  documentSubtitle="Kinesiología Pediátrica · Neurodesarrollo · Integración Sensorial"
-                  emissionDate={new Date().toLocaleDateString('es-CL')}
+                  documentSubtitle="Kinesiología Pediátrica · Neurodesarrollo · Psicomotricidad"
+                  emissionDate={formatDateDMY(new Date().toISOString().slice(0, 10))}
                   recordNumber={patient.medicalRecordNumber || 'NN-01'}
                 />
 
-                {/* Patient Summary Card */}
+                {/* User Summary Card */}
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-3 bg-slate-50 rounded-xl border border-slate-200 text-xs">
                   <div>
-                    <span className="text-slate-400 font-bold block text-[10px] uppercase">Paciente:</span>
+                    <span className="text-slate-400 font-bold block text-[10px] uppercase">Usuario:</span>
                     <strong className="text-slate-900">{patient.firstName} {patient.lastName}</strong>
                   </div>
                   <div>
@@ -673,7 +641,18 @@ export const WeeklyHomePracticeModal: React.FC<WeeklyHomePracticeModalProps> = (
                           <tr key={act.id} className="hover:bg-slate-50/50">
                             <td className="py-3 px-3 align-top">
                               <span className="font-extrabold text-blue-900 block">{i + 1}. {act.title}</span>
-                              <span className="text-[10px] text-slate-500 font-semibold">{act.sensoryOrMotorFocus}</span>
+                              <span className="text-[10px] text-slate-500 font-semibold block">{act.sensoryOrMotorFocus}</span>
+                              {act.adaptationStatus && (
+                                <span className={`inline-block mt-1 px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                                  act.adaptationStatus === 'Mejoró'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : act.adaptationStatus === 'Retrocedió'
+                                    ? 'bg-rose-100 text-rose-800'
+                                    : 'bg-amber-100 text-amber-800'
+                                }`}>
+                                  {act.adaptationStatus}: {act.adaptationReason}
+                                </span>
+                              )}
                             </td>
                             <td className="py-3 px-3 align-top text-slate-700 leading-relaxed text-[11px]">
                               <p>{act.description}</p>

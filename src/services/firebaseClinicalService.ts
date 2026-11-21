@@ -16,7 +16,9 @@ import {
   PatientAnamnesis, 
   ClinicalEvaluations, 
   ProgressNote, 
-  ComprehensiveReport 
+  ComprehensiveReport,
+  ProgressReportRecord,
+  AdaptiveWeeklyPlanRecord
 } from '../types';
 import { clinicalStorage } from '../utils/clinicalStorage';
 
@@ -372,7 +374,9 @@ export const firebaseClinicalService = {
         reportsSnap,
         spmSnap,
         commSnap,
-        marketingSnap
+        marketingSnap,
+        progressReportsSnap,
+        adaptivePlansSnap
       ] = await Promise.all([
         getDocs(collection(db, 'users', userId, 'patients')),
         getDocs(collection(db, 'users', userId, 'anamnesis')),
@@ -381,7 +385,9 @@ export const firebaseClinicalService = {
         getDocs(collection(db, 'users', userId, 'reports')),
         getDocs(collection(db, 'users', userId, 'spmEvaluations')),
         getDocs(collection(db, 'users', userId, 'communicationSkills')),
-        getDoc(doc(db, 'users', userId, 'marketingPlan', 'current_plan'))
+        getDoc(doc(db, 'users', userId, 'marketingPlan', 'current_plan')),
+        getDocs(collection(db, 'users', userId, 'progressReports')),
+        getDocs(collection(db, 'users', userId, 'adaptiveWeeklyPlans'))
       ]);
 
       const patients: User[] = [];
@@ -417,6 +423,12 @@ export const firebaseClinicalService = {
         communicationSkills[data.patientId || d.id] = data;
       });
 
+      const progressReports: ProgressReportRecord[] = [];
+      progressReportsSnap.forEach(d => progressReports.push(d.data() as ProgressReportRecord));
+
+      const adaptiveWeeklyPlans: AdaptiveWeeklyPlanRecord[] = [];
+      adaptivePlansSnap.forEach(d => adaptiveWeeklyPlans.push(d.data() as AdaptiveWeeklyPlanRecord));
+
       const snapshotPayload = sanitizeForFirestore({
         backupId,
         createdAt: new Date().toISOString(),
@@ -427,13 +439,17 @@ export const firebaseClinicalService = {
           anamnesis: Object.keys(anamnesis).length,
           evaluations: Object.keys(evaluations).length,
           progressNotes: progressNotes.length,
-          reports: reports.length
+          reports: reports.length,
+          progressReports: progressReports.length,
+          adaptiveWeeklyPlans: adaptiveWeeklyPlans.length
         },
         patients,
         anamnesis,
         evaluations,
         progressNotes,
         reports,
+        progressReports,
+        adaptiveWeeklyPlans,
         spmEvaluations,
         communicationSkills,
         marketingPlan: marketingSnap.exists() ? marketingSnap.data() : null
@@ -592,6 +608,12 @@ export const firebaseClinicalService = {
         });
       }
 
+      const rawHineList: any[] = Array.isArray(data.hineEvaluations)
+        ? data.hineEvaluations
+        : (data.hineEvaluations && typeof data.hineEvaluations === 'object')
+        ? Object.values(data.hineEvaluations)
+        : [];
+
       const rawNotesList: any[] = Array.isArray(data.progressNotes)
         ? data.progressNotes
         : Array.isArray(data.notes)
@@ -620,6 +642,7 @@ export const firebaseClinicalService = {
       let patientsCount = 0;
       let anamnesisCount = 0;
       let evaluationsCount = 0;
+      let hineCount = 0;
       let spmCount = 0;
       let commCount = 0;
       let progressNotesCount = 0;
@@ -701,20 +724,40 @@ export const firebaseClinicalService = {
         evaluationsCount++;
       }
 
-      for (const [rawPid, sData] of Object.entries(rawSpmMap)) {
+      for (const [rawKey, sData] of Object.entries(rawSpmMap)) {
         if (!sData || typeof sData !== 'object') continue;
-        const pid = sanitizeDocId(sData.patientId || rawPid, 'patient');
+        const pid = sanitizeDocId(sData.patientId || rawKey, 'patient');
+        const spmDocId = sanitizeDocId(sData.id || rawKey || pid, 'spm');
         const cleanSpm = sanitizeForFirestore({
           ...sData,
+          id: spmDocId,
           patientId: pid,
           userId,
           updatedAt: new Date().toISOString()
         });
         operations.push({
-          ref: doc(db, 'users', userId, 'spmEvaluations', pid),
+          ref: doc(db, 'users', userId, 'spmEvaluations', spmDocId),
           payload: cleanSpm
         });
         spmCount++;
+      }
+
+      for (const hData of rawHineList) {
+        if (!hData || typeof hData !== 'object') continue;
+        const pid = sanitizeDocId(hData.patientId || 'patient', 'patient');
+        const hid = sanitizeDocId(hData.id || `${pid}__${hData.evaluationDate || hineCount}`, 'hine');
+        const cleanHine = sanitizeForFirestore({
+          ...hData,
+          id: hid,
+          patientId: pid,
+          userId,
+          updatedAt: new Date().toISOString()
+        });
+        operations.push({
+          ref: doc(db, 'users', userId, 'hineEvaluations', hid),
+          payload: cleanHine
+        });
+        hineCount++;
       }
 
       for (const [rawPid, cData] of Object.entries(rawCommMap)) {
@@ -781,6 +824,37 @@ export const firebaseClinicalService = {
           payload: cleanReport
         });
         reportsCount++;
+      }
+
+      const rawProgressReportsList: any[] = Array.isArray(data.progressReports) ? data.progressReports : [];
+      for (const rawPR of rawProgressReportsList) {
+        if (!rawPR || typeof rawPR !== 'object') continue;
+        const prid = sanitizeDocId(rawPR.id, 'pr');
+        operations.push({
+          ref: doc(db, 'users', userId, 'progressReports', prid),
+          payload: sanitizeForFirestore({
+            ...rawPR,
+            id: prid,
+            userId,
+            updatedAt: new Date().toISOString()
+          })
+        });
+        reportsCount++;
+      }
+
+      const rawAdaptivePlansList: any[] = Array.isArray(data.adaptiveWeeklyPlans) ? data.adaptiveWeeklyPlans : [];
+      for (const rawAP of rawAdaptivePlansList) {
+        if (!rawAP || typeof rawAP !== 'object') continue;
+        const apid = sanitizeDocId(rawAP.id, 'awp');
+        operations.push({
+          ref: doc(db, 'users', userId, 'adaptiveWeeklyPlans', apid),
+          payload: sanitizeForFirestore({
+            ...rawAP,
+            id: apid,
+            userId,
+            updatedAt: new Date().toISOString()
+          })
+        });
       }
 
       // Marketing data if present in backup
@@ -875,7 +949,7 @@ export const firebaseClinicalService = {
         clinicalStorage.saveReports(Array.from(repMap.values()));
       }
 
-      const totalEvaluationsCount = evaluationsCount + anamnesisCount + spmCount + commCount;
+      const totalEvaluationsCount = evaluationsCount + anamnesisCount + spmCount + hineCount + commCount;
 
       return {
         success: true,
@@ -886,7 +960,7 @@ export const firebaseClinicalService = {
         paymentsCount,
         reportsCount,
         backupId,
-        message: `Importación exitosa: ${patientsCount} usuarios/pacientes, ${totalEvaluationsCount} evaluaciones (${evaluationsCount} clínicas, ${anamnesisCount} anamnesis${spmCount > 0 ? `, ${spmCount} SPM` : ''}${commCount > 0 ? `, ${commCount} comunicación` : ''}) y ${paymentsCount} pagos/sesiones guardados y confirmados en Firebase Firestore.`
+        message: `Importación exitosa: ${patientsCount} usuarios/pacientes, ${totalEvaluationsCount} evaluaciones (${evaluationsCount} clínicas, ${anamnesisCount} anamnesis${hineCount > 0 ? `, ${hineCount} HINE` : ''}${spmCount > 0 ? `, ${spmCount} SPM` : ''}${commCount > 0 ? `, ${commCount} comunicación` : ''}) y ${paymentsCount} pagos/sesiones guardados y confirmados en Firebase Firestore.`
       };
     } catch (error: any) {
       const rawMsg = error instanceof Error ? error.message : String(error);
@@ -1204,10 +1278,10 @@ export const firebaseClinicalService = {
   },
 
   /**
-   * Export complete clinical backup as JSON download
+   * Export complete clinical backup as JSON download (read-only across all Firestore collections)
    */
   async exportFullCloudBackup(
-    userId: string, 
+    userId: string,
     localState: {
       patients: User[];
       anamnesis: Record<string, PatientAnamnesis>;
@@ -1217,18 +1291,139 @@ export const firebaseClinicalService = {
     }
   ): Promise<void> {
     try {
+      const uid = userId && userId !== 'offline' ? userId : auth.currentUser?.uid;
+
+      let patients = localState.patients;
+      let anamnesis: Record<string, any> = localState.anamnesis;
+      let evaluations: Record<string, any> = localState.evaluations;
+      let progressNotes: any[] = localState.progressNotes;
+      let reports: any[] = localState.reports;
+      let spmEvaluations: Record<string, any> = {};
+      let hineEvaluations: any[] = [];
+      let communicationSkills: Record<string, any> = {};
+      let libraryFiles: any[] = [];
+      let marketingPlan: any[] = [];
+      let psychomotorGroups: any[] = [];
+      let psychomotorParticipants: any[] = [];
+      let psychomotorSessions: any[] = [];
+      let psychomotorEvals: any[] = [];
+      let progressReports: any[] = [];
+      let adaptiveWeeklyPlans: any[] = [];
+      let userProfile: any = null;
+
+      if (uid) {
+        const [
+          profileSnap,
+          patientsSnap,
+          anamnesisSnap,
+          evaluationsSnap,
+          notesSnap,
+          reportsSnap,
+          spmSnap,
+          hineSnap,
+          commSnap,
+          librarySnap,
+          marketingSnap,
+          groupsSnap,
+          participantsSnap,
+          sessionsSnap,
+          workshopEvalsSnap,
+          progressReportsSnap,
+          adaptivePlansSnap
+        ] = await Promise.all([
+          getDoc(doc(db, 'users', uid)),
+          getDocs(collection(db, 'users', uid, 'patients')),
+          getDocs(collection(db, 'users', uid, 'anamnesis')),
+          getDocs(collection(db, 'users', uid, 'evaluations')),
+          getDocs(collection(db, 'users', uid, 'progressNotes')),
+          getDocs(collection(db, 'users', uid, 'reports')),
+          getDocs(collection(db, 'users', uid, 'spmEvaluations')),
+          getDocs(collection(db, 'users', uid, 'hineEvaluations')),
+          getDocs(collection(db, 'users', uid, 'communicationSkills')),
+          getDocs(collection(db, 'users', uid, 'libraryFiles')),
+          getDocs(collection(db, 'users', uid, 'marketingPlan')),
+          getDocs(collection(db, 'users', uid, 'psychomotorGroups')),
+          getDocs(collection(db, 'users', uid, 'psychomotorParticipants')),
+          getDocs(collection(db, 'users', uid, 'psychomotorSessions')),
+          getDocs(collection(db, 'users', uid, 'psychomotorEvals')),
+          getDocs(collection(db, 'users', uid, 'progressReports')),
+          getDocs(collection(db, 'users', uid, 'adaptiveWeeklyPlans'))
+        ]);
+
+        if (profileSnap.exists()) userProfile = profileSnap.data();
+
+        if (!patientsSnap.empty) {
+          patients = patientsSnap.docs.map(d => d.data() as User);
+        }
+        if (!anamnesisSnap.empty) {
+          anamnesis = {};
+          anamnesisSnap.forEach(d => { anamnesis[d.id] = d.data(); });
+        }
+        if (!evaluationsSnap.empty) {
+          evaluations = {};
+          evaluationsSnap.forEach(d => { evaluations[d.id] = d.data(); });
+        }
+        if (!notesSnap.empty) {
+          progressNotes = notesSnap.docs.map(d => d.data());
+        }
+        if (!reportsSnap.empty) {
+          reports = reportsSnap.docs.map(d => d.data());
+        }
+        spmSnap.forEach(d => { spmEvaluations[d.id] = d.data(); });
+        hineEvaluations = hineSnap.docs.map(d => d.data());
+        commSnap.forEach(d => { communicationSkills[d.id] = d.data(); });
+        libraryFiles = librarySnap.docs.map(d => d.data());
+        marketingPlan = marketingSnap.docs.map(d => d.data());
+        psychomotorGroups = groupsSnap.docs.map(d => d.data());
+        psychomotorParticipants = participantsSnap.docs.map(d => d.data());
+        psychomotorSessions = sessionsSnap.docs.map(d => d.data());
+        psychomotorEvals = workshopEvalsSnap.docs.map(d => d.data());
+        progressReports = progressReportsSnap.docs.map(d => d.data());
+        adaptiveWeeklyPlans = adaptivePlansSnap.docs.map(d => d.data());
+      }
+
       const backupData = {
         exportDate: new Date().toISOString(),
-        version: '2.1.0-firebase-cloud',
-        userId,
+        version: '3.1.0-firebase-complete-cloud-backup',
+        userId: uid || userId,
         institution: 'Centro Kinésico Infantil Kinesfera Copiapó',
-        patientsCount: localState.patients.length,
-        notesCount: localState.progressNotes.length,
-        patients: localState.patients,
-        anamnesis: localState.anamnesis,
-        evaluations: localState.evaluations,
-        progressNotes: localState.progressNotes,
-        reports: localState.reports
+        counts: {
+          patients: patients.length,
+          anamnesis: Object.keys(anamnesis).length,
+          evaluations: Object.keys(evaluations).length,
+          progressNotes: progressNotes.length,
+          reports: reports.length,
+          progressReports: progressReports.length,
+          adaptiveWeeklyPlans: adaptiveWeeklyPlans.length,
+          hineEvaluations: hineEvaluations.length,
+          spmEvaluations: Object.keys(spmEvaluations).length,
+          communicationSkills: Object.keys(communicationSkills).length,
+          libraryFiles: libraryFiles.length,
+          marketingPlan: marketingPlan.length,
+          psychomotorGroups: psychomotorGroups.length,
+          psychomotorParticipants: psychomotorParticipants.length,
+          psychomotorSessions: psychomotorSessions.length,
+          psychomotorEvals: psychomotorEvals.length
+        },
+        patientsCount: patients.length,
+        notesCount: progressNotes.length,
+        userProfile,
+        patients,
+        anamnesis,
+        evaluations,
+        progressNotes,
+        reports,
+        progressReports,
+        adaptiveWeeklyPlans,
+        hineEvaluations,
+        spmEvaluations,
+        communicationSkills,
+        libraryFiles,
+        marketingPlan,
+        psychomotorGroups,
+        psychomotorParticipants,
+        psychomotorSessions,
+        psychomotorEvals
       };
 
       const jsonStr = JSON.stringify(backupData, null, 2);
@@ -1245,6 +1440,115 @@ export const firebaseClinicalService = {
     } catch (err) {
       console.error('Error exporting backup JSON:', err);
       reportFirebaseErrorToUI('Error al exportar el respaldo JSON.', err);
+      throw err;
+    }
+  },
+
+  /**
+   * Subscribe to Periodic Progress Reports (Informes de Progreso)
+   */
+  subscribeProgressReports(userId: string, onUpdate: (reports: ProgressReportRecord[]) => void): Unsubscribe {
+    const colPath = `users/${userId}/progressReports`;
+    try {
+      const colRef = collection(db, 'users', userId, 'progressReports');
+      return onSnapshot(colRef, (snapshot) => {
+        const items: ProgressReportRecord[] = [];
+        snapshot.forEach((d) => {
+          const item = d.data() as ProgressReportRecord;
+          items.push({ ...item, id: item.id || d.id });
+        });
+        items.sort((a, b) => new Date(b.createdDate).getTime() - new Date(a.createdDate).getTime());
+        onUpdate(items);
+      }, (error) => {
+        handleFirestoreError(error, OperationType.LIST, colPath);
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, colPath);
+      return () => {};
+    }
+  },
+
+  /**
+   * Save or update a Periodic Progress Report
+   */
+  async saveProgressReport(userId: string, report: ProgressReportRecord): Promise<void> {
+    if (!userId) {
+      reportFirebaseErrorToUI('No se puede guardar el informe de progreso: sesión de Firebase no autenticada.');
+      return;
+    }
+    const rid = sanitizeDocId(report.id, 'pr');
+    const docPath = `users/${userId}/progressReports/${rid}`;
+    try {
+      const ref = doc(db, 'users', userId, 'progressReports', rid);
+      await setDoc(ref, sanitizeForFirestore({
+        ...report,
+        id: rid,
+        userId,
+        updatedAt: new Date().toISOString()
+      }), { merge: true });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, docPath);
+    }
+  },
+
+  /**
+   * Delete a Periodic Progress Report
+   */
+  async deleteProgressReport(userId: string, reportId: string): Promise<void> {
+    if (!userId) return;
+    const rid = sanitizeDocId(reportId, 'pr');
+    const docPath = `users/${userId}/progressReports/${rid}`;
+    try {
+      await deleteDoc(doc(db, 'users', userId, 'progressReports', rid));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, docPath);
+    }
+  },
+
+  /**
+   * Subscribe to Adaptive Weekly Home Plans (Pauta Semanal Adaptativa)
+   */
+  subscribeAdaptiveWeeklyPlans(userId: string, onUpdate: (plans: AdaptiveWeeklyPlanRecord[]) => void): Unsubscribe {
+    const colPath = `users/${userId}/adaptiveWeeklyPlans`;
+    try {
+      const colRef = collection(db, 'users', userId, 'adaptiveWeeklyPlans');
+      return onSnapshot(colRef, (snapshot) => {
+        const items: AdaptiveWeeklyPlanRecord[] = [];
+        snapshot.forEach((d) => {
+          const item = d.data() as AdaptiveWeeklyPlanRecord;
+          items.push({ ...item, id: item.id || d.id });
+        });
+        items.sort((a, b) => new Date(b.generatedDate).getTime() - new Date(a.generatedDate).getTime());
+        onUpdate(items);
+      }, (error) => {
+        handleFirestoreError(error, OperationType.LIST, colPath);
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, colPath);
+      return () => {};
+    }
+  },
+
+  /**
+   * Save or update an Adaptive Weekly Home Plan
+   */
+  async saveAdaptiveWeeklyPlan(userId: string, plan: AdaptiveWeeklyPlanRecord): Promise<void> {
+    if (!userId) {
+      reportFirebaseErrorToUI('No se puede guardar la pauta semanal adaptativa: sesión de Firebase no autenticada.');
+      return;
+    }
+    const pid = sanitizeDocId(plan.id, 'awp');
+    const docPath = `users/${userId}/adaptiveWeeklyPlans/${pid}`;
+    try {
+      const ref = doc(db, 'users', userId, 'adaptiveWeeklyPlans', pid);
+      await setDoc(ref, sanitizeForFirestore({
+        ...plan,
+        id: pid,
+        userId,
+        updatedAt: new Date().toISOString()
+      }), { merge: true });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, docPath);
     }
   }
 };

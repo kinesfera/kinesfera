@@ -12,6 +12,8 @@ import {
   SPMScaleScore 
 } from '../types';
 import { sanitizeForFirestore, sanitizeDocId, reportFirebaseErrorToUI } from './firebaseClinicalService';
+import { SPMNormFormKey, SPMNormScaleKey } from '../data/spmNormativeTables';
+import { scoreSingleSPMScaleRaw, resolveSPMNormKey } from '../utils/spmScoringHelper';
 
 const LOCAL_STORAGE_SPM_KEY = 'kinesfera_spm_evaluations_v1';
 
@@ -57,48 +59,19 @@ export function determineSPMFormByAge(ageMonths: number): {
 }
 
 /**
- * Convert raw score to T-score and clinical range using SPM-2 normative curves
+ * Convert raw score to exact T-score and clinical range using official WPS SPM / SPM-2 normative tables
  */
-export function calculateSPMScaleScore(raw: number, maxRaw: number = 40): SPMScaleScore {
-  // Approximate normative T-score calculation (Mean 50, SD 10, baseline typical 10-18 raw)
-  const minRaw = 10;
-  const clampedRaw = Math.max(minRaw, Math.min(maxRaw, raw));
-  
-  // Linear interpolation calibrated to SPM-2 conversion tables
-  // Raw 10-14 -> T ~40-48
-  // Raw 15-20 -> T ~49-59 (Típico)
-  // Raw 21-25 -> T ~60-66 (Dificultades Moderadas)
-  // Raw 26-40 -> T ~67-80 (Dificultades Severas)
-  let tScore = 40;
-  if (clampedRaw <= 14) {
-    tScore = 40 + Math.round(((clampedRaw - 10) / 4) * 8);
-  } else if (clampedRaw <= 20) {
-    tScore = 49 + Math.round(((clampedRaw - 15) / 5) * 10);
-  } else if (clampedRaw <= 26) {
-    tScore = 60 + Math.round(((clampedRaw - 21) / 5) * 9);
-  } else {
-    tScore = 70 + Math.round(((clampedRaw - 27) / 13) * 10);
-  }
+export function calculateSPMScaleScore(
+  raw: number,
+  formKeyOrMaxRaw: SPMNormFormKey | number = 'escolar_hogar_5_12',
+  scaleKey: SPMNormScaleKey = 'VIS'
+): SPMScaleScore | null {
+  const formKey: SPMNormFormKey =
+    typeof formKeyOrMaxRaw === 'string'
+      ? formKeyOrMaxRaw
+      : resolveSPMNormKey('escolar_5_12', 84, 'hogar');
 
-  tScore = Math.min(80, Math.max(40, tScore));
-
-  let range: SPMScaleScore['range'] = 'Típico (40-59)';
-  let interpretation = 'Respuesta típica y adecuada a los estímulos de la vida diaria.';
-
-  if (tScore >= 70) {
-    range = 'Dificultades Severas (≥ 70)';
-    interpretation = 'Dificultades severas consistentes que interfieren significativamente en el desempeño y participación.';
-  } else if (tScore >= 60) {
-    range = 'Dificultades Moderadas (60-69)';
-    interpretation = 'Dificultades moderadas en el procesamiento y modulación de estímulos; requiere apoyos y adaptaciones.';
-  }
-
-  return {
-    raw: clampedRaw,
-    tScore,
-    range,
-    interpretation
-  };
+  return scoreSingleSPMScaleRaw(formKey, scaleKey, raw);
 }
 
 // Pre-seeded evaluation for Wagner (Escolar 5-12) and Miranda
@@ -157,43 +130,106 @@ export const DEFAULT_SPM_EVALUATIONS: Record<string, SPMEvaluationRecord> = {
   }
 };
 
+export function buildSPMDocId(
+  patientId: string,
+  ageCategory: SPMAgeCategory,
+  formContext: string,
+  evaluationDate: string
+): string {
+  const safePid = sanitizeDocId(patientId, 'patient');
+  const safeCat = sanitizeDocId(ageCategory, 'cat');
+  const safeCtx = sanitizeDocId(formContext.toLowerCase().replace(/[^a-z0-9]+/g, '_'), 'ctx');
+  const safeDate = sanitizeDocId((evaluationDate || new Date().toISOString().slice(0, 10)).slice(0, 10), 'date');
+  return `${safePid}__${safeCat}__${safeCtx}__${safeDate}`;
+}
+
+export function isSPMEvaluationPopulated(record?: SPMEvaluationRecord | null): boolean {
+  if (!record) return false;
+  const responseCount = record.responses ? Object.keys(record.responses).length : 0;
+  if (responseCount > 0) return true;
+  if (!record.scales) return false;
+  return Object.values(record.scales).some(
+    (s) => Boolean(s && (typeof s.raw === 'number' && s.raw > 0) && typeof s.tScore === 'number')
+  );
+}
+
 export const spmEvaluationService = {
   /**
-   * Load SPM evaluations from Firestore (single source of truth when authenticated)
+   * Load ALL saved SPM evaluation records from Firestore (sorted newest first)
    */
-  async loadSPMEvaluations(userId?: string): Promise<Record<string, SPMEvaluationRecord>> {
+  async loadSPMEvaluationRecords(userId?: string): Promise<SPMEvaluationRecord[]> {
     try {
       const currentUid = userId || auth.currentUser?.uid;
       if (currentUid) {
         const colRef = collection(db, 'users', currentUid, 'spmEvaluations');
         const snap = await getDocs(colRef);
-        const result: Record<string, SPMEvaluationRecord> = {};
+        const list: SPMEvaluationRecord[] = [];
         snap.forEach(docSnap => {
           const data = docSnap.data() as SPMEvaluationRecord;
-          const pid = data.patientId || docSnap.id;
-          result[pid] = { ...data, patientId: pid };
+          if (data && (data.patientId || docSnap.id)) {
+            list.push({
+              ...data,
+              id: data.id || docSnap.id,
+              patientId: data.patientId || docSnap.id
+            });
+          }
         });
-        localStorage.setItem(LOCAL_STORAGE_SPM_KEY, JSON.stringify(result));
-        return result;
+        list.sort((a, b) => {
+          const dateCmp = (b.evaluationDate || '').localeCompare(a.evaluationDate || '');
+          if (dateCmp !== 0) return dateCmp;
+          return (b.updatedAt || '').localeCompare(a.updatedAt || '');
+        });
+        localStorage.setItem(LOCAL_STORAGE_SPM_KEY, JSON.stringify(list));
+        return list;
       }
 
       const cached = localStorage.getItem(LOCAL_STORAGE_SPM_KEY);
       if (cached) {
         const parsed = JSON.parse(cached);
-        if (parsed && typeof parsed === 'object') {
-          return parsed;
-        }
+        if (Array.isArray(parsed)) return parsed;
+        if (parsed && typeof parsed === 'object') return Object.values(parsed);
       }
 
-      return {};
+      return [];
     } catch (err) {
       reportFirebaseErrorToUI('Error al cargar evaluaciones SPM desde Firebase Firestore.', err);
+      throw err;
+    }
+  },
+
+  /**
+   * Load all SPM records belonging to one patient
+   */
+  async loadSPMEvaluationsForPatient(
+    patientId: string,
+    userId?: string
+  ): Promise<SPMEvaluationRecord[]> {
+    const all = await this.loadSPMEvaluationRecords(userId);
+    return all.filter(r => r.patientId === patientId);
+  },
+
+  /**
+   * Load latest SPM evaluation per patient (legacy convenience map keyed by patientId)
+   */
+  async loadSPMEvaluations(userId?: string): Promise<Record<string, SPMEvaluationRecord>> {
+    try {
+      const records = await this.loadSPMEvaluationRecords(userId);
+      const result: Record<string, SPMEvaluationRecord> = {};
+      for (const rec of records) {
+        if (!rec.patientId) continue;
+        // records are already sorted newest first; keep the newest populated or first record per patient
+        if (!result[rec.patientId]) {
+          result[rec.patientId] = rec;
+        }
+      }
+      return result;
+    } catch {
       return {};
     }
   },
 
   /**
-   * Save an SPM evaluation for a patient using setDoc(..., { merge: true })
+   * Save an SPM evaluation keyed by patient + form + context + evaluationDate
    */
   async saveSPMEvaluation(
     evaluation: SPMEvaluationRecord,
@@ -206,27 +242,29 @@ export const spmEvaluationService = {
     }
 
     const pid = sanitizeDocId(evaluation.patientId, 'patient');
+    const evalDate = (evaluation.evaluationDate || new Date().toISOString().slice(0, 10)).slice(0, 10);
+    const docId = evaluation.id && evaluation.id.includes('__')
+      ? sanitizeDocId(evaluation.id, 'spm')
+      : buildSPMDocId(pid, evaluation.ageCategory, evaluation.formContext, evalDate);
+
     const cleanEval = sanitizeForFirestore({
       ...evaluation,
+      id: docId,
       patientId: pid,
+      evaluationDate: evalDate,
       userId: currentUid,
       updatedAt: new Date().toISOString()
     });
 
     try {
-      const docRef = doc(db, 'users', currentUid, 'spmEvaluations', pid);
+      const docRef = doc(db, 'users', currentUid, 'spmEvaluations', docId);
       await setDoc(docRef, cleanEval, { merge: true });
     } catch (fsErr) {
       reportFirebaseErrorToUI('Error al guardar evaluación SPM en Firebase Firestore.', fsErr);
       throw fsErr;
     }
 
-    const current = await this.loadSPMEvaluations(currentUid);
-    const updated = {
-      ...current,
-      [pid]: cleanEval
-    };
-    localStorage.setItem(LOCAL_STORAGE_SPM_KEY, JSON.stringify(updated));
+    await this.loadSPMEvaluationRecords(currentUid).catch(() => []);
 
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('kinesfera_spm_updated', { detail: cleanEval }));
@@ -236,26 +274,24 @@ export const spmEvaluationService = {
   },
 
   /**
-   * Delete an SPM evaluation
+   * Delete a specific SPM evaluation by record ID (or patientId for legacy docs)
    */
-  async deleteSPMEvaluation(patientId: string, userId?: string): Promise<boolean> {
+  async deleteSPMEvaluation(docIdOrPatientId: string, userId?: string): Promise<boolean> {
     const currentUid = userId || auth.currentUser?.uid;
     if (!currentUid) {
       reportFirebaseErrorToUI('No se puede eliminar la evaluación SPM: usuario no autenticado.');
-      return false;
+      throw new Error('Usuario no autenticado en Firebase.');
     }
-    const pid = sanitizeDocId(patientId, 'patient');
+    const targetId = sanitizeDocId(docIdOrPatientId, 'spm');
     try {
-      const docRef = doc(db, 'users', currentUid, 'spmEvaluations', pid);
+      const docRef = doc(db, 'users', currentUid, 'spmEvaluations', targetId);
       await deleteDoc(docRef);
     } catch (err) {
       reportFirebaseErrorToUI('Error al eliminar evaluación SPM en Firestore.', err);
-      return false;
+      throw err;
     }
 
-    const current = await this.loadSPMEvaluations(currentUid);
-    delete current[pid];
-    localStorage.setItem(LOCAL_STORAGE_SPM_KEY, JSON.stringify(current));
+    await this.loadSPMEvaluationRecords(currentUid).catch(() => []);
 
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('kinesfera_spm_updated'));
@@ -264,3 +300,4 @@ export const spmEvaluationService = {
     return true;
   }
 };
+

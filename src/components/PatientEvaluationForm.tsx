@@ -11,13 +11,30 @@ import {
   SensoryProcessingMeasureSPM2,
   DaFonsecaBPM,
   HammersmithHINE,
+  HineEvaluationRecord,
+  SPMEvaluationRecord,
   CriticalCommunicationSkills,
   PaymentMethod,
-  GenderType
+  GenderType,
+  ProgressNote
 } from '../types';
 import { SPMOnlineFormModal } from './SPMOnlineFormModal';
 import { CriticalCommunicationForm } from './CriticalCommunicationForm';
 import { clinicalStorage } from '../utils/clinicalStorage';
+import { classifySPMTScore, resolveClinicalSPMForDisplay } from '../utils/spmScoringHelper';
+import { generateFamilyObservationRelation } from '../utils/familyObservationRelationHelper';
+import { getSPMQuestions } from '../data/spmQuestionnaires';
+import { 
+  calculateCephalicIndex, 
+  classifyCephalicIndex, 
+  computePlagiocephalyDifference, 
+  computeCVAI, 
+  classifyPlagiocephalySeverity, 
+  formatDecimalES 
+} from '../utils/cranialHelper';
+import { evaluateHINE, getHineItemNumericScore } from '../utils/hineHelper';
+import { loadHineEvaluationsForPatient, saveHineEvaluation } from '../services/hineEvaluationService';
+import { spmEvaluationService, isSPMEvaluationPopulated } from '../services/spmEvaluationService';
 import { 
   UserPlus, 
   FileText, 
@@ -63,6 +80,9 @@ import {
   getRecommendedSchoolList
 } from '../utils/cifClinicalRecommender';
 
+const EMAIL_VALIDATION_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const isValidOptionalEmail = (val: string): boolean => !val.trim() || EMAIL_VALIDATION_REGEX.test(val.trim());
+
 interface PatientEvaluationFormProps {
   patients: User[];
   selectedPatientId: string;
@@ -74,6 +94,8 @@ interface PatientEvaluationFormProps {
   onAddNewPatient: (newPatient: User) => void;
   onUpdatePatient?: (updatedPatient: User) => void;
   onGenerateReport: (report: ComprehensiveReport) => void;
+  progressNotes?: ProgressNote[];
+  onOpenProgressReport?: () => void;
   clinicianName?: string;
   clinicianSpecialty?: string;
   clinicianInstitution?: string;
@@ -91,6 +113,8 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
   onAddNewPatient,
   onUpdatePatient,
   onGenerateReport,
+  progressNotes = [],
+  onOpenProgressReport,
   clinicianName = 'Klgo. Tratante',
   clinicianSpecialty = 'Kinesiología Pediátrica · Neurorehabilitación',
   clinicianInstitution = 'Centro Clínico Kinesfera',
@@ -137,6 +161,7 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
   const [patientDiagnosis, setPatientDiagnosis] = useState('');
   const [patientEmergencyName, setPatientEmergencyName] = useState('');
   const [patientEmergencyPhone, setPatientEmergencyPhone] = useState('');
+  const [progressIntervalSessions, setProgressIntervalSessions] = useState<number>(10);
   const [isEditingPatientBasicInfo, setIsEditingPatientBasicInfo] = useState(false);
   const [showUnsavedConfirmModal, setShowUnsavedConfirmModal] = useState(false);
   const [pendingPatientIdToSelect, setPendingPatientIdToSelect] = useState<string | null>(null);
@@ -151,6 +176,12 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
       setPatientDiagnosis(currentPatient.diagnosis || '');
       setPatientEmergencyName(currentPatient.emergencyContact?.name || '');
       setPatientEmergencyPhone(currentPatient.emergencyContact?.phone || '');
+      setProgressIntervalSessions(
+        typeof currentPatient.progressReportIntervalSessions === 'number' &&
+          currentPatient.progressReportIntervalSessions > 0
+          ? currentPatient.progressReportIntervalSessions
+          : 10
+      );
     }
   }, [currentPatient?.id]);
 
@@ -160,12 +191,20 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
   const [newRut, setNewRut] = useState('');
   const [newBirthDate, setNewBirthDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [newGender, setNewGender] = useState<'Hombre' | 'Mujer'>('Hombre');
+  const [newCaregiverName, setNewCaregiverName] = useState('');
+  const [newCaregiverPhone, setNewCaregiverPhone] = useState('');
+  const [newCaregiverAddress, setNewCaregiverAddress] = useState('');
+  const [newCaregiverEmail, setNewCaregiverEmail] = useState('');
+  const [newCaregiverEmailError, setNewCaregiverEmailError] = useState<string | null>(null);
 
   // ==========================================
   // 1. ANAMNESIS FIELDS
   // ==========================================
   const [caregiverName, setCaregiverName] = useState('');
   const [caregiverPhone, setCaregiverPhone] = useState('');
+  const [caregiverAddress, setCaregiverAddress] = useState('');
+  const [caregiverEmail, setCaregiverEmail] = useState('');
+  const [caregiverEmailError, setCaregiverEmailError] = useState<string | null>(null);
   const [schoolOrCenter, setSchoolOrCenter] = useState('');
   const [educationalLevel, setEducationalLevel] = useState('');
   const [pieSupport, setPieSupport] = useState(false);
@@ -219,105 +258,162 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
 
   // ==========================================
   // 2. EXAMEN DE HAMMERSMITH (HINE) (< 2 años)
-  // Versión Oficial Estandarizada (Máx 78 puntos)
+  // Versión Oficial Estandarizada (26 ítems puntuados, Máx 78 puntos)
   // ==========================================
-  // 1. Pares craneales (0-3 cada uno, máx 15)
-  const [hineFacialAnimation, setHineFacialAnimation] = useState<number>(3);
-  const [hineEyeMovements, setHineEyeMovements] = useState<number>(3);
-  const [hineVisualFollow, setHineVisualFollow] = useState<number>(3);
-  const [hineAuditoryResponse, setHineAuditoryResponse] = useState<number>(3);
-  const [hineSuckSwallow, setHineSuckSwallow] = useState<number>(3);
+  const [hineEvaluationDate, setHineEvaluationDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
+  const [savedHineHistory, setSavedHineHistory] = useState<HineEvaluationRecord[]>([]);
+  const [hineStatusBanner, setHineStatusBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [hineSaving, setHineSaving] = useState(false);
 
-  // 2. Postura (0-3 cada uno, máx 18)
-  const [hineHeadPosture, setHineHeadPosture] = useState<number>(3);
-  const [hineTrunkPosture, setHineTrunkPosture] = useState<number>(3);
-  const [hineArmPosture, setHineArmPosture] = useState<number>(3);
-  const [hineHandsPosture, setHineHandsPosture] = useState<number>(3);
-  const [hineLegPosture, setHineLegPosture] = useState<number>(3);
-  const [hineLegsSupineProne, setHineLegsSupineProne] = useState<number>(3);
-  const [hineFeetPosture, setHineFeetPosture] = useState<number>(3);
+  // 1. Pares craneales (0-3 cada uno, 5 ítems, máx 15)
+  const [hineFacialAnimation, setHineFacialAnimation] = useState<number | undefined>(undefined);
+  const [hineEyeMovements, setHineEyeMovements] = useState<number | undefined>(undefined);
+  const [hineVisualFollow, setHineVisualFollow] = useState<number | undefined>(undefined);
+  const [hineAuditoryResponse, setHineAuditoryResponse] = useState<number | undefined>(undefined);
+  const [hineSuckSwallow, setHineSuckSwallow] = useState<number | undefined>(undefined);
 
-  // 3. Movimientos (0-3 cada uno, máx 6)
-  const [hineMovementsQuantity, setHineMovementsQuantity] = useState<number>(3);
-  const [hineMovementsQuality, setHineMovementsQuality] = useState<number>(3);
+  // 2. Postura (0-3 cada uno, 6 ítems oficiales, máx 18)
+  const [hineHeadPosture, setHineHeadPosture] = useState<number | undefined>(undefined);
+  const [hineTrunkPosture, setHineTrunkPosture] = useState<number | undefined>(undefined);
+  const [hineArmPosture, setHineArmPosture] = useState<number | undefined>(undefined);
+  const [hineHandsPosture, setHineHandsPosture] = useState<number | undefined>(undefined);
+  const [hineLegPosture, setHineLegPosture] = useState<number | undefined>(undefined);
+  const [hineFeetPosture, setHineFeetPosture] = useState<number | undefined>(undefined);
 
-  // 4. Tono muscular (0-3 cada uno, máx 24)
-  const [hineScarfSign, setHineScarfSign] = useState<number>(3);
-  const [hinePassiveShoulderElevation, setHinePassiveShoulderElevation] = useState<number>(3);
-  const [hinePronationSupination, setHinePronationSupination] = useState<number>(3);
-  const [hineAdductorsAngle, setHineAdductorsAngle] = useState<number>(3);
-  const [hinePoplitealAngle, setHinePoplitealAngle] = useState<number>(3);
-  const [hineAnkleDorsiflexionAngle, setHineAnkleDorsiflexionAngle] = useState<number>(3);
-  const [hinePullToSit, setHinePullToSit] = useState<number>(3);
-  const [hineVentralSuspension, setHineVentralSuspension] = useState<number>(3);
+  // 3. Movimientos (0-3 cada uno, 2 ítems, máx 6)
+  const [hineMovementsQuantity, setHineMovementsQuantity] = useState<number | undefined>(undefined);
+  const [hineMovementsQuality, setHineMovementsQuality] = useState<number | undefined>(undefined);
 
-  // 5. Reflejos y reacciones (0-3 cada uno, máx 15)
-  const [hineArmProtectionReaction, setHineArmProtectionReaction] = useState<number>(3);
-  const [hineVerticalSuspension, setHineVerticalSuspension] = useState<number>(3);
-  const [hineLateralTilting, setHineLateralTilting] = useState<number>(3);
-  const [hineForwardParachute, setHineForwardParachute] = useState<number>(3);
-  const [hineTendonReflexes, setHineTendonReflexes] = useState<number>(3);
+  // 4. Tono muscular (0-3 cada uno, 8 ítems, máx 24)
+  const [hineScarfSign, setHineScarfSign] = useState<number | undefined>(undefined);
+  const [hinePassiveShoulderElevation, setHinePassiveShoulderElevation] = useState<number | undefined>(undefined);
+  const [hinePronationSupination, setHinePronationSupination] = useState<number | undefined>(undefined);
+  const [hineAdductorsAngle, setHineAdductorsAngle] = useState<number | undefined>(undefined);
+  const [hinePoplitealAngle, setHinePoplitealAngle] = useState<number | undefined>(undefined);
+  const [hineAnkleDorsiflexionAngle, setHineAnkleDorsiflexionAngle] = useState<number | undefined>(undefined);
+  const [hinePullToSit, setHinePullToSit] = useState<number | undefined>(undefined);
+  const [hineVentralSuspension, setHineVentralSuspension] = useState<number | undefined>(undefined);
+
+  // 5. Reflejos y reacciones (0-3 cada uno, 5 ítems, máx 15)
+  const [hineArmProtectionReaction, setHineArmProtectionReaction] = useState<number | undefined>(undefined);
+  const [hineVerticalSuspension, setHineVerticalSuspension] = useState<number | undefined>(undefined);
+  const [hineLateralTilting, setHineLateralTilting] = useState<number | undefined>(undefined);
+  const [hineForwardParachute, setHineForwardParachute] = useState<number | undefined>(undefined);
+  const [hineTendonReflexes, setHineTendonReflexes] = useState<number | undefined>(undefined);
   const [hineObservations, setHineObservations] = useState('');
 
-  // Subtotales HINE por sección
-  const hineCranialSubtotal = hineFacialAnimation + hineEyeMovements + hineVisualFollow + hineAuditoryResponse + hineSuckSwallow;
-  const hinePostureSubtotal = hineHeadPosture + hineTrunkPosture + hineArmPosture + hineHandsPosture + hineLegPosture + hineLegsSupineProne + hineFeetPosture;
-  const hineMovementsSubtotal = hineMovementsQuantity + hineMovementsQuality;
-  const hineToneSubtotal = hineScarfSign + hinePassiveShoulderElevation + hinePronationSupination + hineAdductorsAngle + hinePoplitealAngle + hineAnkleDorsiflexionAngle + hinePullToSit + hineVentralSuspension;
-  const hineReflexesSubtotal = hineArmProtectionReaction + hineVerticalSuspension + hineLateralTilting + hineForwardParachute + hineTendonReflexes;
-
-  // Puntaje Global HINE (Máx 78)
-  const hineTotalScore = hineCranialSubtotal + hinePostureSubtotal + hineMovementsSubtotal + hineToneSubtotal + hineReflexesSubtotal;
-
-  const hineRiskLevel: 'Óptimo (Bajo Riesgo)' | 'Riesgo Leve (Seguimiento)' | 'Riesgo Moderado-Alto (Intervención Precoz)' =
-    hineTotalScore >= 67 ? 'Óptimo (Bajo Riesgo)' :
-    hineTotalScore >= 52 ? 'Riesgo Leve (Seguimiento)' :
-    'Riesgo Moderado-Alto (Intervención Precoz)';
-
   // Hitos Motores HINE (Sección 2)
-  const [hineMotorHeadControl, setHineMotorHeadControl] = useState('Mantenido derecha todo el tiempo (desde 5m)');
-  const [hineMotorSitting, setHineMotorSitting] = useState('Sentarse estable (7-8m)');
-  const [hineMotorVoluntaryGrasp, setHineMotorVoluntaryGrasp] = useState('Agarre de pinza');
-  const [hineMotorSupineKicking, setHineMotorSupineKicking] = useState('Toca la pierna (4-5m)');
-  const [hineMotorRolling, setHineMotorRolling] = useState('De prono a supino (6m)');
-  const [hineMotorCrawling, setHineMotorCrawling] = useState('Sobre manos y rodillas (10m)');
-  const [hineMotorStanding, setHineMotorStanding] = useState('Se mantiene con soporte (7m)');
-  const [hineMotorWalking, setHineMotorWalking] = useState('Caminando independientemente (15m)');
+  const [hineMotorHeadControl, setHineMotorHeadControl] = useState('');
+  const [hineMotorSitting, setHineMotorSitting] = useState('');
+  const [hineMotorVoluntaryGrasp, setHineMotorVoluntaryGrasp] = useState('');
+  const [hineMotorSupineKicking, setHineMotorSupineKicking] = useState('');
+  const [hineMotorRolling, setHineMotorRolling] = useState('');
+  const [hineMotorCrawling, setHineMotorCrawling] = useState('');
+  const [hineMotorStanding, setHineMotorStanding] = useState('');
+  const [hineMotorWalking, setHineMotorWalking] = useState('');
 
   // Comportamiento HINE (Sección 3 - Escala 1 a 6)
-  const [hineBehaviorConscious, setHineBehaviorConscious] = useState<number>(6);
-  const [hineBehaviorEmotional, setHineBehaviorEmotional] = useState<number>(5);
-  const [hineBehaviorSocial, setHineBehaviorSocial] = useState<number>(4);
+  const [hineBehaviorConscious, setHineBehaviorConscious] = useState<number | undefined>(undefined);
+  const [hineBehaviorEmotional, setHineBehaviorEmotional] = useState<number | undefined>(undefined);
+  const [hineBehaviorSocial, setHineBehaviorSocial] = useState<number | undefined>(undefined);
+
+  const buildHinePayload = (patientId?: string): HammersmithHINE => {
+    const rawHine: HammersmithHINE = {
+      patientId,
+      evaluationDate: hineEvaluationDate,
+      facialAppearance: hineFacialAnimation,
+      eyeMovements: hineEyeMovements,
+      visualResponse: hineVisualFollow,
+      auditoryResponse: hineAuditoryResponse,
+      suckingSwallowing: hineSuckSwallow,
+      headPosture: hineHeadPosture,
+      trunkPosture: hineTrunkPosture,
+      armsPosture: hineArmPosture,
+      handsPosture: hineHandsPosture,
+      legPosture: hineLegPosture,
+      feetPosture: hineFeetPosture,
+      quantityMovements: hineMovementsQuantity,
+      qualityMovements: hineMovementsQuality,
+      scarfSign: hineScarfSign,
+      passiveShoulderElevation: hinePassiveShoulderElevation,
+      pronationSupination: hinePronationSupination,
+      adductorsAngle: hineAdductorsAngle,
+      poplitealAngle: hinePoplitealAngle,
+      ankleDorsiflexion: hineAnkleDorsiflexionAngle,
+      pullToSit: hinePullToSit,
+      ventralSuspension: hineVentralSuspension,
+      armProtection: hineArmProtectionReaction,
+      verticalSuspension: hineVerticalSuspension,
+      lateralTilting: hineLateralTilting,
+      forwardParachute: hineForwardParachute,
+      tendonReflexes: hineTendonReflexes,
+      motorHeadControl: hineMotorHeadControl,
+      motorSitting: hineMotorSitting,
+      motorVoluntaryGrasp: hineMotorVoluntaryGrasp,
+      motorSupineKicking: hineMotorSupineKicking,
+      motorRolling: hineMotorRolling,
+      motorCrawling: hineMotorCrawling,
+      motorStanding: hineMotorStanding,
+      motorWalking: hineMotorWalking,
+      motorMilestones: {
+        headControl: hineMotorHeadControl,
+        sitting: hineMotorSitting,
+        voluntaryGrasp: hineMotorVoluntaryGrasp,
+        supineKicking: hineMotorSupineKicking,
+        rolling: hineMotorRolling,
+        crawling: hineMotorCrawling,
+        standing: hineMotorStanding,
+        walking: hineMotorWalking
+      },
+      behaviorConsciousState: hineBehaviorConscious,
+      behaviorEmotionalState: hineBehaviorEmotional,
+      behaviorSocialOrientation: hineBehaviorSocial,
+      behavior: {
+        consciousState: hineBehaviorConscious,
+        emotionalState: hineBehaviorEmotional,
+        socialOrientation: hineBehaviorSocial
+      },
+      observations: hineObservations,
+      clinicalObservations: hineObservations
+    };
+
+    const summary = evaluateHINE(rawHine);
+    return {
+      ...rawHine,
+      cranialNervesScore: summary.sections.cranialNerves.score ?? undefined,
+      postureScore: summary.sections.posture.score ?? undefined,
+      movementsScore: summary.sections.movements.score ?? undefined,
+      toneScore: summary.sections.tone.score ?? undefined,
+      reflexesAndReactionsScore: summary.sections.reflexesAndReactions.score ?? undefined,
+      globalScore: summary.totalScore ?? undefined,
+      cranialNervesSubtotal: summary.sections.cranialNerves.score ?? undefined,
+      postureSubtotal: summary.sections.posture.score ?? undefined,
+      movementsSubtotal: summary.sections.movements.score ?? undefined,
+      toneSubtotal: summary.sections.tone.score ?? undefined,
+      reflexesSubtotal: summary.sections.reflexesAndReactions.score ?? undefined,
+      totalScore: summary.totalScore ?? undefined,
+      riskLevel: summary.riskLabel
+    };
+  };
+
+  const hineLiveSummary = evaluateHINE(buildHinePayload(currentPatient?.id));
 
   // ==========================================
   // 3. PROTOCOLO DE ASIMETRÍAS CRANEALES (< 2 años)
   // ==========================================
-  const [cranialD1Mm, setCranialD1Mm] = useState<number>(140);
-  const [cranialD2Mm, setCranialD2Mm] = useState<number>(135);
-  const [cranialApMm, setCranialApMm] = useState<number>(142);
-  const [cranialBpMm, setCranialBpMm] = useState<number>(118);
-  const [headCircumferenceCm, setHeadCircumferenceCm] = useState<number>(37);
-  const [cranialTreatmentIndication, setCranialTreatmentIndication] = useState('Pauta de reposicionamiento activo y tummy time');
+  const [cranialD1Mm, setCranialD1Mm] = useState<number | undefined>(undefined);
+  const [cranialD2Mm, setCranialD2Mm] = useState<number | undefined>(undefined);
+  const [cranialApMm, setCranialApMm] = useState<number | undefined>(undefined);
+  const [cranialBpMm, setCranialBpMm] = useState<number | undefined>(undefined);
+  const [headCircumferenceCm, setHeadCircumferenceCm] = useState<number | undefined>(undefined);
+  const [cranialTreatmentIndication, setCranialTreatmentIndication] = useState('');
 
-  const cranialDifference = Math.abs(cranialD1Mm - cranialD2Mm);
-  const cranialMax = Math.max(cranialD1Mm, cranialD2Mm) || 1;
-  const cranialCvai = Number(((cranialDifference / cranialMax) * 100).toFixed(1));
-  const plagiocephalySeverity = cranialDifference < 3 
-    ? 'Normal (< 3 mm)' 
-    : cranialDifference <= 10 
-    ? 'Leve (3-10 mm)' 
-    : cranialDifference <= 12 
-    ? 'Moderada (10-12 mm)' 
-    : 'Severa (> 12 mm)';
+  const cranialDifference = computePlagiocephalyDifference(cranialD1Mm, cranialD2Mm);
+  const cranialCvai = computeCVAI(cranialD1Mm, cranialD2Mm);
+  const plagiocephalySeverity = classifyPlagiocephalySeverity(cranialDifference);
 
-  const cephalicIndex = cranialApMm > 0 ? Number(((cranialBpMm / cranialApMm) * 100).toFixed(1)) : 80;
-  const brachycephalyClassification = cephalicIndex < 75 
-    ? 'Dolicocefalia (< 75%)' 
-    : cephalicIndex <= 85 
-    ? 'Mesocefalia / Normal (75-85%)' 
-    : cephalicIndex <= 90 
-    ? 'Braquicefalia (> 85%)' 
-    : 'Braquicefalia Severa (> 90%)';
+  const cephalicIndex = calculateCephalicIndex(cranialApMm, cranialBpMm);
+  const brachycephalyClassification = classifyCephalicIndex(cephalicIndex);
 
   // ==========================================
   // 4. PARÁMETROS PSICOMOTORES DE PILAR ARNAIZ (>= 2 años y NO recibe órdenes)
@@ -449,24 +545,95 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
   // ==========================================
   // 6. SPM-2 (PERFIL SENSORIAL)
   // ==========================================
-  const [spmSocial, setSpmSocial] = useState<number>(18);
-  const [spmVision, setSpmVision] = useState<number>(14);
-  const [spmHearing, setSpmHearing] = useState<number>(16);
-  const [spmTouch, setSpmTouch] = useState<number>(18);
-  const [spmTasteSmell, setSpmTasteSmell] = useState<number>(13);
-  const [spmBodyAwareness, setSpmBodyAwareness] = useState<number>(22);
-  const [spmBalanceMotion, setSpmBalanceMotion] = useState<number>(20);
-  const [spmPlanningIdeas, setSpmPlanningIdeas] = useState<number>(21);
+  const [spmSocial, setSpmSocial] = useState<number | undefined>(undefined);
+  const [spmVision, setSpmVision] = useState<number | undefined>(undefined);
+  const [spmHearing, setSpmHearing] = useState<number | undefined>(undefined);
+  const [spmTouch, setSpmTouch] = useState<number | undefined>(undefined);
+  const [spmTasteSmell, setSpmTasteSmell] = useState<number | undefined>(undefined);
+  const [spmBodyAwareness, setSpmBodyAwareness] = useState<number | undefined>(undefined);
+  const [spmBalanceMotion, setSpmBalanceMotion] = useState<number | undefined>(undefined);
+  const [spmPlanningIdeas, setSpmPlanningIdeas] = useState<number | undefined>(undefined);
   const [spmApplicationMethod, setSpmApplicationMethod] = useState<'presencial' | 'enlace_padres' | 'enlace_escuela'>('presencial');
   const [spmRespondentName, setSpmRespondentName] = useState('');
+  const [patientSpmRecords, setPatientSpmRecords] = useState<SPMEvaluationRecord[]>([]);
 
-  const getSpmRange = (score: number) => {
-    if (score < 16) return 'Típico (40-59)';
-    if (score <= 20) return 'Dificultades Moderadas (60-69)';
-    return 'Disfunción Severa (70-80)';
+  const getSpmSavedRange = (
+    score: number | undefined
+  ): 'Típico (40-59)' | 'Dificultades Moderadas (60-69)' | 'Disfunción Severa (70-80)' | undefined => {
+    if (score === undefined || Number.isNaN(score) || score <= 0) return undefined;
+    if (score < 40) return undefined;
+    return classifySPMTScore(score).legacyRange;
   };
 
-  const spmTotal = spmSocial + spmVision + spmHearing + spmTouch + spmTasteSmell + spmBodyAwareness + spmBalanceMotion + spmPlanningIdeas;
+  const spmDisplayResolved = React.useMemo(() => {
+    const birthForAge = patientBirthDate || currentPatient?.birthDate;
+    const ageMonths = birthForAge ? calculatePatientAge(birthForAge).totalMonths : 48;
+    return resolveClinicalSPMForDisplay({
+      spmData: {
+        socialParticipationScore: spmSocial,
+        visionScore: spmVision,
+        hearingScore: spmHearing,
+        touchScore: spmTouch,
+        tasteSmellScore: spmTasteSmell,
+        bodyAwarenessScore: spmBodyAwareness,
+        balanceMotionScore: spmBalanceMotion,
+        planningIdeasScore: spmPlanningIdeas,
+        applicationMethod: spmApplicationMethod,
+        respondentName: spmRespondentName
+      },
+      ageMonths,
+      questionsLookup: getSPMQuestions,
+      spmRecords: patientSpmRecords
+    });
+  }, [
+    patientBirthDate,
+    currentPatient?.birthDate,
+    spmSocial,
+    spmVision,
+    spmHearing,
+    spmTouch,
+    spmTasteSmell,
+    spmBodyAwareness,
+    spmBalanceMotion,
+    spmPlanningIdeas,
+    spmApplicationMethod,
+    spmRespondentName,
+    patientSpmRecords
+  ]);
+
+  const getSpmRange = (score: number | undefined, scaleKey?: 'SOC' | 'VIS' | 'HEA' | 'TOU' | 'TS' | 'BOD' | 'BAL' | 'PLA') => {
+    if (score === undefined || Number.isNaN(score) || score <= 0) return 'Sin evaluar';
+    if (score >= 40) return classifySPMTScore(score).range;
+    const converted = scaleKey ? spmDisplayResolved.scales[scaleKey] : undefined;
+    if (converted?.tScore !== null && converted?.range) {
+      return `${converted.range} (T=${converted.tScore} desde bruto ${score})`;
+    }
+    return `Puntaje bruto previo (${score})`;
+  };
+
+  const spmNumericScales = [
+    spmSocial,
+    spmVision,
+    spmHearing,
+    spmTouch,
+    spmTasteSmell,
+    spmBodyAwareness,
+    spmBalanceMotion,
+    spmPlanningIdeas
+  ].filter((v): v is number => typeof v === 'number' && !Number.isNaN(v) && v > 0);
+  const spmHasAnyData = spmNumericScales.length > 0;
+
+  // ST oficial: prioridad a evaluación SPM completa (ST exacto WPS); si son T-scores manuales en los 6 sistemas sensoriales, usa índice compuesto promedio (40-80), nunca suma SOC/PLA.
+  const activeSpmStScore = patientSpmRecords.find(r => typeof r.scales?.st?.tScore === 'number')?.scales?.st?.tScore;
+  const spmSensorySixT = [spmVision, spmHearing, spmTouch, spmTasteSmell, spmBodyAwareness, spmBalanceMotion]
+    .filter((v): v is number => typeof v === 'number' && !Number.isNaN(v) && v >= 40 && v <= 80);
+  const spmTotal: number | undefined =
+    typeof activeSpmStScore === 'number'
+      ? activeSpmStScore
+      : spmDisplayResolved.scales.ST?.tScore ??
+        (spmSensorySixT.length > 0
+          ? Math.round(spmSensorySixT.reduce((acc, v) => acc + v, 0) / spmSensorySixT.length)
+          : undefined);
 
   // ==========================================
   // 7. CONCLUSIONES CLÍNICAS CIF Y PLAN
@@ -487,6 +654,96 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
   // Prevents re-running sync on every render or during save
   const loadedPatientIdRef = useRef<string | null>(null);
 
+  const applyHineToFormState = useCallback((h?: HammersmithHINE | null, fallbackDate?: string) => {
+    setHineEvaluationDate(h?.evaluationDate || fallbackDate || new Date().toISOString().slice(0, 10));
+    if (!h) {
+      setHineFacialAnimation(undefined);
+      setHineEyeMovements(undefined);
+      setHineVisualFollow(undefined);
+      setHineAuditoryResponse(undefined);
+      setHineSuckSwallow(undefined);
+      setHineHeadPosture(undefined);
+      setHineTrunkPosture(undefined);
+      setHineArmPosture(undefined);
+      setHineHandsPosture(undefined);
+      setHineLegPosture(undefined);
+      setHineFeetPosture(undefined);
+      setHineMovementsQuantity(undefined);
+      setHineMovementsQuality(undefined);
+      setHineScarfSign(undefined);
+      setHinePassiveShoulderElevation(undefined);
+      setHinePronationSupination(undefined);
+      setHineAdductorsAngle(undefined);
+      setHinePoplitealAngle(undefined);
+      setHineAnkleDorsiflexionAngle(undefined);
+      setHinePullToSit(undefined);
+      setHineVentralSuspension(undefined);
+      setHineArmProtectionReaction(undefined);
+      setHineVerticalSuspension(undefined);
+      setHineLateralTilting(undefined);
+      setHineForwardParachute(undefined);
+      setHineTendonReflexes(undefined);
+      setHineMotorHeadControl('');
+      setHineMotorSitting('');
+      setHineMotorVoluntaryGrasp('');
+      setHineMotorSupineKicking('');
+      setHineMotorRolling('');
+      setHineMotorCrawling('');
+      setHineMotorStanding('');
+      setHineMotorWalking('');
+      setHineBehaviorConscious(undefined);
+      setHineBehaviorEmotional(undefined);
+      setHineBehaviorSocial(undefined);
+      setHineObservations('');
+      return;
+    }
+
+    setHineFacialAnimation(getHineItemNumericScore(h, 'facialAppearance'));
+    setHineEyeMovements(getHineItemNumericScore(h, 'eyeMovements'));
+    setHineVisualFollow(getHineItemNumericScore(h, 'visualResponse'));
+    setHineAuditoryResponse(getHineItemNumericScore(h, 'auditoryResponse'));
+    setHineSuckSwallow(getHineItemNumericScore(h, 'suckingSwallowing'));
+
+    setHineHeadPosture(getHineItemNumericScore(h, 'headPosture'));
+    setHineTrunkPosture(getHineItemNumericScore(h, 'trunkPosture'));
+    setHineArmPosture(getHineItemNumericScore(h, 'armsPosture'));
+    setHineHandsPosture(getHineItemNumericScore(h, 'handsPosture'));
+    setHineLegPosture(getHineItemNumericScore(h, 'legPosture'));
+    setHineFeetPosture(getHineItemNumericScore(h, 'feetPosture'));
+
+    setHineMovementsQuantity(getHineItemNumericScore(h, 'quantityMovements'));
+    setHineMovementsQuality(getHineItemNumericScore(h, 'qualityMovements'));
+
+    setHineScarfSign(getHineItemNumericScore(h, 'scarfSign'));
+    setHinePassiveShoulderElevation(getHineItemNumericScore(h, 'passiveShoulderElevation'));
+    setHinePronationSupination(getHineItemNumericScore(h, 'pronationSupination'));
+    setHineAdductorsAngle(getHineItemNumericScore(h, 'adductorsAngle'));
+    setHinePoplitealAngle(getHineItemNumericScore(h, 'poplitealAngle'));
+    setHineAnkleDorsiflexionAngle(getHineItemNumericScore(h, 'ankleDorsiflexion'));
+    setHinePullToSit(getHineItemNumericScore(h, 'pullToSit'));
+    setHineVentralSuspension(getHineItemNumericScore(h, 'ventralSuspension'));
+
+    setHineArmProtectionReaction(getHineItemNumericScore(h, 'armProtection'));
+    setHineVerticalSuspension(getHineItemNumericScore(h, 'verticalSuspension'));
+    setHineLateralTilting(getHineItemNumericScore(h, 'lateralTilting'));
+    setHineForwardParachute(getHineItemNumericScore(h, 'forwardParachute'));
+    setHineTendonReflexes(getHineItemNumericScore(h, 'tendonReflexes'));
+
+    setHineMotorHeadControl(h.motorHeadControl || h.motorMilestones?.headControl || '');
+    setHineMotorSitting(h.motorSitting || h.motorMilestones?.sitting || '');
+    setHineMotorVoluntaryGrasp(h.motorVoluntaryGrasp || h.motorMilestones?.voluntaryGrasp || '');
+    setHineMotorSupineKicking(h.motorSupineKicking || h.motorMilestones?.supineKicking || '');
+    setHineMotorRolling(h.motorRolling || h.motorMilestones?.rolling || '');
+    setHineMotorCrawling(h.motorCrawling || h.motorMilestones?.crawling || '');
+    setHineMotorStanding(h.motorStanding || h.motorMilestones?.standing || '');
+    setHineMotorWalking(h.motorWalking || h.motorMilestones?.walking || '');
+
+    setHineBehaviorConscious(h.behaviorConsciousState ?? h.behavior?.consciousState ?? undefined);
+    setHineBehaviorEmotional(h.behaviorEmotionalState ?? h.behavior?.emotionalState ?? undefined);
+    setHineBehaviorSocial(h.behaviorSocialOrientation ?? h.behavior?.socialOrientation ?? undefined);
+    setHineObservations(h.observations || h.clinicalObservations || '');
+  }, []);
+
   // Sync when patient changes
   useEffect(() => {
     if (!currentPatient) return;
@@ -496,12 +753,16 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
       return;
     }
     loadedPatientIdRef.current = currentPatient.id;
+    setCaregiverEmailError(null);
+    setHineStatusBanner(null);
 
     const a = anamnesisData[currentPatient.id];
     if (a) {
       setAgeDecision(a.ageCategory === 'bebe_hasta_18_meses' ? 'menor_2_anos' : 'mayor_2_anos');
       setCaregiverName(a.caregiverName || '');
       setCaregiverPhone(a.caregiverPhone || '');
+      setCaregiverAddress(a.caregiverAddress || '');
+      setCaregiverEmail(a.caregiverEmail || '');
       setSchoolOrCenter(a.schoolOrCenter || '');
       setEducationalLevel(a.educationalLevel || '');
       setPieSupport(a.pieSupport || false);
@@ -548,18 +809,18 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
       setPharmacology(a.pharmacology || '');
 
       if (a.cranialMeasurements) {
-        setCranialD1Mm(a.cranialMeasurements.d1Mm || 140);
-        setCranialD2Mm(a.cranialMeasurements.d2Mm || 135);
-        setCranialApMm(a.cranialMeasurements.apMm || 142);
-        setCranialBpMm(a.cranialMeasurements.bpMm || 118);
-        setHeadCircumferenceCm(a.cranialMeasurements.headCircumferenceCm || 37);
+        setCranialD1Mm(typeof a.cranialMeasurements.d1Mm === 'number' ? a.cranialMeasurements.d1Mm : undefined);
+        setCranialD2Mm(typeof a.cranialMeasurements.d2Mm === 'number' ? a.cranialMeasurements.d2Mm : undefined);
+        setCranialApMm(typeof a.cranialMeasurements.apMm === 'number' ? a.cranialMeasurements.apMm : undefined);
+        setCranialBpMm(typeof a.cranialMeasurements.bpMm === 'number' ? a.cranialMeasurements.bpMm : undefined);
+        setHeadCircumferenceCm(typeof a.cranialMeasurements.headCircumferenceCm === 'number' ? a.cranialMeasurements.headCircumferenceCm : undefined);
         setCranialTreatmentIndication(a.cranialMeasurements.treatmentIndication || '');
       } else {
-        setCranialD1Mm(140);
-        setCranialD2Mm(135);
-        setCranialApMm(142);
-        setCranialBpMm(118);
-        setHeadCircumferenceCm(37);
+        setCranialD1Mm(undefined);
+        setCranialD2Mm(undefined);
+        setCranialApMm(undefined);
+        setCranialBpMm(undefined);
+        setHeadCircumferenceCm(undefined);
         setCranialTreatmentIndication('');
       }
     } else {
@@ -567,6 +828,8 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
       setAgeDecision('mayor_2_anos');
       setCaregiverName(currentPatient.emergencyContact?.name || '');
       setCaregiverPhone(currentPatient.emergencyContact?.phone || '');
+      setCaregiverAddress('');
+      setCaregiverEmail('');
       setSchoolOrCenter('');
       setEducationalLevel('');
       setPieSupport(false);
@@ -611,11 +874,11 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
       setLeisureActivities('');
       setFamilyDiagnoses('');
       setPharmacology('');
-      setCranialD1Mm(140);
-      setCranialD2Mm(135);
-      setCranialApMm(142);
-      setCranialBpMm(118);
-      setHeadCircumferenceCm(37);
+      setCranialD1Mm(undefined);
+      setCranialD2Mm(undefined);
+      setCranialApMm(undefined);
+      setCranialBpMm(undefined);
+      setHeadCircumferenceCm(undefined);
       setCranialTreatmentIndication('');
     }
 
@@ -623,7 +886,10 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
     if (e) {
       if (e.patientAgeCategory) setAgeDecision(e.patientAgeCategory);
       if (typeof e.followsCommands === 'boolean') setFollowsCommandsDecision(e.followsCommands);
-      
+      if (!a?.currentMotorStatus && e.gaitObservation) {
+        setCurrentMotorStatus(e.gaitObservation);
+      }
+
       setSelectedCifCodes(e.cifCodes || []);
       setFunctionalDiagnosisCIF(e.functionalDiagnosisCIF || '');
       setTherapeuticGoalsShortTerm(e.therapeuticGoalsShortTerm || '');
@@ -633,58 +899,7 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
       setHomeRecommendations(e.homeRecommendations || '');
       setSchoolRecommendations(e.schoolRecommendations || '');
 
-      if (e.hineExam) {
-        setHineFacialAnimation(e.hineExam.facialAnimation ?? 3);
-        setHineEyeMovements(e.hineExam.eyeMovements ?? 3);
-        setHineVisualFollow(e.hineExam.visualFollow ?? 3);
-        setHineAuditoryResponse(e.hineExam.auditoryResponse ?? 3);
-        setHineSuckSwallow(e.hineExam.suckSwallow ?? 3);
-
-        setHineHeadPosture(e.hineExam.headPosture ?? 3);
-        setHineTrunkPosture(e.hineExam.trunkPosture ?? 3);
-        setHineArmPosture(e.hineExam.armPosture ?? 3);
-        setHineHandsPosture(e.hineExam.handsPosture ?? 3);
-        setHineLegPosture(e.hineExam.legPosture ?? 3);
-        setHineLegsSupineProne(e.hineExam.legsSupineProne ?? 3);
-        setHineFeetPosture(e.hineExam.feetPosture ?? 3);
-
-        setHineMovementsQuantity(e.hineExam.movementsQuantity ?? 3);
-        setHineMovementsQuality(e.hineExam.movementsQuality ?? 3);
-
-        setHineScarfSign(e.hineExam.scarfSign ?? 3);
-        setHinePassiveShoulderElevation(e.hineExam.passiveShoulderElevation ?? 3);
-        setHinePronationSupination(e.hineExam.pronationSupination ?? 3);
-        setHineAdductorsAngle(e.hineExam.adductorsAngle ?? 3);
-        setHinePoplitealAngle(e.hineExam.poplitealAngle ?? 3);
-        setHineAnkleDorsiflexionAngle(e.hineExam.ankleDorsiflexionAngle ?? 3);
-        setHinePullToSit(e.hineExam.pullToSit ?? 3);
-        setHineVentralSuspension(e.hineExam.ventralSuspension ?? 3);
-
-        setHineArmProtectionReaction(e.hineExam.armProtectionReaction ?? 3);
-        setHineVerticalSuspension(e.hineExam.verticalSuspension ?? 3);
-        setHineLateralTilting(e.hineExam.lateralTilting ?? 3);
-        setHineForwardParachute(e.hineExam.forwardParachute ?? 3);
-        setHineTendonReflexes(e.hineExam.tendonReflexes ?? 3);
-
-        if (e.hineExam.motorMilestones) {
-          if (e.hineExam.motorMilestones.headControl) setHineMotorHeadControl(e.hineExam.motorMilestones.headControl);
-          if (e.hineExam.motorMilestones.sitting) setHineMotorSitting(e.hineExam.motorMilestones.sitting);
-          if (e.hineExam.motorMilestones.voluntaryGrasp) setHineMotorVoluntaryGrasp(e.hineExam.motorMilestones.voluntaryGrasp);
-          if (e.hineExam.motorMilestones.supineKicking) setHineMotorSupineKicking(e.hineExam.motorMilestones.supineKicking);
-          if (e.hineExam.motorMilestones.rolling) setHineMotorRolling(e.hineExam.motorMilestones.rolling);
-          if (e.hineExam.motorMilestones.crawling) setHineMotorCrawling(e.hineExam.motorMilestones.crawling);
-          if (e.hineExam.motorMilestones.standing) setHineMotorStanding(e.hineExam.motorMilestones.standing);
-          if (e.hineExam.motorMilestones.walking) setHineMotorWalking(e.hineExam.motorMilestones.walking);
-        }
-
-        if (e.hineExam.behavior) {
-          if (e.hineExam.behavior.consciousState) setHineBehaviorConscious(e.hineExam.behavior.consciousState);
-          if (e.hineExam.behavior.emotionalState) setHineBehaviorEmotional(e.hineExam.behavior.emotionalState);
-          if (e.hineExam.behavior.socialOrientation) setHineBehaviorSocial(e.hineExam.behavior.socialOrientation);
-        }
-
-        setHineObservations(e.hineExam.clinicalObservations || '');
-      }
+      applyHineToFormState(e.hineExam, e.evaluationDate);
 
       if (e.criticalCommunication) {
         setCriticalCommData(e.criticalCommunication);
@@ -709,16 +924,27 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
       }
 
       if (e.spmSensoryMeasure) {
-        setSpmSocial(e.spmSensoryMeasure.socialParticipationScore || 18);
-        setSpmVision(e.spmSensoryMeasure.visionScore || 14);
-        setSpmHearing(e.spmSensoryMeasure.hearingScore || 16);
-        setSpmTouch(e.spmSensoryMeasure.touchScore || 18);
-        setSpmTasteSmell(e.spmSensoryMeasure.tasteSmellScore || 13);
-        setSpmBodyAwareness(e.spmSensoryMeasure.bodyAwarenessScore || 22);
-        setSpmBalanceMotion(e.spmSensoryMeasure.balanceMotionScore || 20);
-        setSpmPlanningIdeas(e.spmSensoryMeasure.planningIdeasScore || 21);
+        setSpmSocial(typeof e.spmSensoryMeasure.socialParticipationScore === 'number' ? e.spmSensoryMeasure.socialParticipationScore : undefined);
+        setSpmVision(typeof e.spmSensoryMeasure.visionScore === 'number' ? e.spmSensoryMeasure.visionScore : undefined);
+        setSpmHearing(typeof e.spmSensoryMeasure.hearingScore === 'number' ? e.spmSensoryMeasure.hearingScore : undefined);
+        setSpmTouch(typeof e.spmSensoryMeasure.touchScore === 'number' ? e.spmSensoryMeasure.touchScore : undefined);
+        setSpmTasteSmell(typeof e.spmSensoryMeasure.tasteSmellScore === 'number' ? e.spmSensoryMeasure.tasteSmellScore : undefined);
+        setSpmBodyAwareness(typeof e.spmSensoryMeasure.bodyAwarenessScore === 'number' ? e.spmSensoryMeasure.bodyAwarenessScore : undefined);
+        setSpmBalanceMotion(typeof e.spmSensoryMeasure.balanceMotionScore === 'number' ? e.spmSensoryMeasure.balanceMotionScore : undefined);
+        setSpmPlanningIdeas(typeof e.spmSensoryMeasure.planningIdeasScore === 'number' ? e.spmSensoryMeasure.planningIdeasScore : undefined);
         setSpmApplicationMethod(e.spmSensoryMeasure.applicationMethod || 'presencial');
         setSpmRespondentName(e.spmSensoryMeasure.respondentName || '');
+      } else {
+        setSpmSocial(undefined);
+        setSpmVision(undefined);
+        setSpmHearing(undefined);
+        setSpmTouch(undefined);
+        setSpmTasteSmell(undefined);
+        setSpmBodyAwareness(undefined);
+        setSpmBalanceMotion(undefined);
+        setSpmPlanningIdeas(undefined);
+        setSpmApplicationMethod('presencial');
+        setSpmRespondentName('');
       }
 
       if (e.daFonsecaBpm) {
@@ -734,14 +960,56 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
       setHomeAndSchoolRecommendations('');
       setHomeRecommendations('');
       setSchoolRecommendations('');
-      setHineObservations('');
+      applyHineToFormState(null);
+      setSpmSocial(undefined);
+      setSpmVision(undefined);
+      setSpmHearing(undefined);
+      setSpmTouch(undefined);
+      setSpmTasteSmell(undefined);
+      setSpmBodyAwareness(undefined);
+      setSpmBalanceMotion(undefined);
+      setSpmPlanningIdeas(undefined);
+      setSpmApplicationMethod('presencial');
+      setSpmRespondentName('');
       setBpmConclusions('');
     }
-  }, [currentPatient?.id, anamnesisData, evaluationsData]);
+
+    // Load cloud HINE history & SPM records per patient without mutating stored data
+    let activeLoad = true;
+    const loadingPatientId = currentPatient.id;
+    loadHineEvaluationsForPatient(loadingPatientId)
+      .then((records) => {
+        if (!activeLoad || loadedPatientIdRef.current !== loadingPatientId) return;
+        setSavedHineHistory(records);
+        if (!e?.hineExam && records.length > 0) {
+          applyHineToFormState(records[0].hine, records[0].evaluationDate);
+        }
+      })
+      .catch(() => {
+        if (activeLoad) setSavedHineHistory([]);
+      });
+
+    spmEvaluationService
+      .loadSPMEvaluationsForPatient(loadingPatientId)
+      .then((spmList) => {
+        if (!activeLoad || loadedPatientIdRef.current !== loadingPatientId) return;
+        setPatientSpmRecords(spmList.filter((rec) => isSPMEvaluationPopulated(rec)));
+      })
+      .catch(() => {
+        if (activeLoad) setPatientSpmRecords([]);
+      });
+
+    return () => {
+      activeLoad = false;
+    };
+  }, [currentPatient?.id, anamnesisData, evaluationsData, applyHineToFormState]);
 
   const handleClearForm = () => {
     setCaregiverName('');
     setCaregiverPhone('');
+    setCaregiverAddress('');
+    setCaregiverEmail('');
+    setCaregiverEmailError(null);
     setSchoolOrCenter('');
     setEducationalLevel('');
     setPieSupport(false);
@@ -782,6 +1050,22 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
     setLeisureActivities('');
     setFamilyDiagnoses('');
     setPharmacology('');
+    setCranialD1Mm(undefined);
+    setCranialD2Mm(undefined);
+    setCranialApMm(undefined);
+    setCranialBpMm(undefined);
+    setHeadCircumferenceCm(undefined);
+    setCranialTreatmentIndication('');
+    applyHineToFormState(null);
+    setSpmSocial(undefined);
+    setSpmVision(undefined);
+    setSpmHearing(undefined);
+    setSpmTouch(undefined);
+    setSpmTasteSmell(undefined);
+    setSpmBodyAwareness(undefined);
+    setSpmBalanceMotion(undefined);
+    setSpmPlanningIdeas(undefined);
+    setSpmRespondentName('');
     setFunctionalDiagnosisCIF('');
     setSelectedCifCodes([]);
     setTherapeuticGoalsShortTerm('');
@@ -798,9 +1082,20 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
     e.preventDefault();
     if (!newFirstName.trim()) return;
 
+    if (!isValidOptionalEmail(newCaregiverEmail)) {
+      setNewCaregiverEmailError('Ingresa un correo electrónico válido (ej: apoderado@correo.cl).');
+      return;
+    }
+    setNewCaregiverEmailError(null);
+
+    const resolvedCaregiverName = newCaregiverName.trim() || caregiverName.trim();
+    const resolvedCaregiverPhone = newCaregiverPhone.trim() || caregiverPhone.trim();
+    const resolvedCaregiverAddress = newCaregiverAddress.trim() || caregiverAddress.trim();
+    const resolvedCaregiverEmail = newCaregiverEmail.trim() || caregiverEmail.trim();
+
     const newPatient: User = {
       id: `user_patient_${Date.now()}`,
-      email: `paciente.${newFirstName.toLowerCase()}@kinesfera.cl`,
+      email: resolvedCaregiverEmail || `paciente.${newFirstName.trim().toLowerCase()}@kinesfera.cl`,
       role: 'Padre/Niño',
       firstName: newFirstName.trim(),
       lastName: newLastName.trim(),
@@ -813,24 +1108,105 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
       diagnosis: consultationReason || 'Evaluación neurokinesiológica integral',
       medicalRecordNumber: `NN-${Math.floor(100 + Math.random() * 900)}`,
       emergencyContact: {
-        name: caregiverName || 'Tutor legal',
+        name: resolvedCaregiverName || 'Tutor legal',
         relationship: 'Tutor',
-        phone: caregiverPhone || '+56 9 8000 0000'
+        phone: resolvedCaregiverPhone || '+56 9 8000 0000'
       }
     };
+
+    setCaregiverName(resolvedCaregiverName);
+    setCaregiverPhone(resolvedCaregiverPhone);
+    setCaregiverAddress(resolvedCaregiverAddress);
+    setCaregiverEmail(resolvedCaregiverEmail);
 
     onAddNewPatient(newPatient);
     onSelectPatient(newPatient.id);
     setIsCreatingNew(false);
 
-    saveAnamnesisToState(newPatient.id);
+    saveAnamnesisToState(newPatient.id, {
+      caregiverName: resolvedCaregiverName,
+      caregiverPhone: resolvedCaregiverPhone,
+      caregiverAddress: resolvedCaregiverAddress,
+      caregiverEmail: resolvedCaregiverEmail
+    });
     saveEvaluationsToState(newPatient.id);
+
+    setNewFirstName('');
+    setNewLastName('');
+    setNewRut('');
+    setNewCaregiverName('');
+    setNewCaregiverPhone('');
+    setNewCaregiverAddress('');
+    setNewCaregiverEmail('');
 
     setSavedSuccessAlert(`Usuario ${newPatient.firstName} ${newPatient.lastName} registrado con éxito.`);
     setTimeout(() => setSavedSuccessAlert(null), 4000);
   };
 
-  const saveAnamnesisToState = (patientId: string = currentPatient?.id) => {
+  const buildCranialMeasurementsPayload = (): CranialMeasurements | undefined => {
+    if (ageDecision !== 'menor_2_anos') return undefined;
+    const hasAnyCranial =
+      cranialD1Mm !== undefined ||
+      cranialD2Mm !== undefined ||
+      cranialApMm !== undefined ||
+      cranialBpMm !== undefined ||
+      headCircumferenceCm !== undefined ||
+      Boolean(cranialTreatmentIndication.trim());
+    if (!hasAnyCranial) return undefined;
+
+    return {
+      d1Mm: cranialD1Mm,
+      d2Mm: cranialD2Mm,
+      differenceMm: cranialDifference ?? undefined,
+      cvaiPercent: cranialCvai ?? undefined,
+      plagiocephalySeverity: cranialDifference !== null ? plagiocephalySeverity : undefined,
+      apMm: cranialApMm,
+      bpMm: cranialBpMm,
+      cephalicIndex: cephalicIndex ?? undefined,
+      brachycephalyClassification: cephalicIndex !== null ? brachycephalyClassification.label : undefined,
+      headCircumferenceCm,
+      treatmentIndication: cranialTreatmentIndication
+    };
+  };
+
+  const buildSpmSensoryMeasurePayload = (): SensoryProcessingMeasureSPM2 | undefined => {
+    if (!spmHasAnyData) return undefined;
+    return {
+      socialParticipationScore: spmSocial,
+      socialParticipationRange: getSpmSavedRange(spmSocial),
+      visionScore: spmVision,
+      visionRange: getSpmSavedRange(spmVision),
+      hearingScore: spmHearing,
+      hearingRange: getSpmSavedRange(spmHearing),
+      touchScore: spmTouch,
+      touchRange: getSpmSavedRange(spmTouch),
+      tasteSmellScore: spmTasteSmell,
+      tasteSmellRange: getSpmSavedRange(spmTasteSmell),
+      bodyAwarenessScore: spmBodyAwareness,
+      bodyAwarenessRange: getSpmSavedRange(spmBodyAwareness),
+      balanceMotionScore: spmBalanceMotion,
+      balanceMotionRange: getSpmSavedRange(spmBalanceMotion),
+      planningIdeasScore: spmPlanningIdeas,
+      planningIdeasRange: getSpmSavedRange(spmPlanningIdeas),
+      totalSensoryScore: spmTotal,
+      totalSensoryRange:
+        spmTotal === undefined || spmTotal < 40
+          ? undefined
+          : classifySPMTScore(spmTotal).legacyRange,
+      applicationMethod: spmApplicationMethod,
+      respondentName: spmRespondentName
+    };
+  };
+
+  const saveAnamnesisToState = (
+    patientId: string = currentPatient?.id,
+    caregiverOverrides?: {
+      caregiverName?: string;
+      caregiverPhone?: string;
+      caregiverAddress?: string;
+      caregiverEmail?: string;
+    }
+  ) => {
     if (!patientId) return;
     const data: PatientAnamnesis = {
       id: `anam_${patientId}`,
@@ -838,8 +1214,10 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
       evaluatorName: clinicianName,
       evaluationDate: new Date().toISOString().slice(0, 10),
       ageCategory: ageDecision === 'menor_2_anos' ? 'bebe_hasta_18_meses' : 'mayor_2_anos',
-      caregiverName,
-      caregiverPhone,
+      caregiverName: caregiverOverrides?.caregiverName ?? caregiverName,
+      caregiverPhone: caregiverOverrides?.caregiverPhone ?? caregiverPhone,
+      caregiverAddress: caregiverOverrides?.caregiverAddress ?? caregiverAddress,
+      caregiverEmail: caregiverOverrides?.caregiverEmail ?? caregiverEmail,
       schoolOrCenter,
       educationalLevel,
       pieSupport,
@@ -888,19 +1266,7 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
       pharmacology,
       assistiveDevices: 'Ninguna',
       allergicConditions: 'Sin alergias reportadas',
-      cranialMeasurements: ageDecision === 'menor_2_anos' ? {
-        d1Mm: cranialD1Mm,
-        d2Mm: cranialD2Mm,
-        differenceMm: cranialDifference,
-        cvaiPercent: cranialCvai,
-        plagiocephalySeverity,
-        apMm: cranialApMm,
-        bpMm: cranialBpMm,
-        cephalicIndex,
-        brachycephalyClassification,
-        headCircumferenceCm,
-        treatmentIndication: cranialTreatmentIndication
-      } : undefined
+      cranialMeasurements: buildCranialMeasurementsPayload()
     };
 
     onSaveAnamnesis(patientId, data);
@@ -908,6 +1274,9 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
 
   const saveEvaluationsToState = (patientId: string = currentPatient?.id) => {
     if (!patientId) return;
+    const hinePayload = buildHinePayload(patientId);
+    const hineHasData = evaluateHINE(hinePayload).hasAnyData;
+
     const data: ClinicalEvaluations = {
       id: `eval_${patientId}`,
       patientId,
@@ -928,78 +1297,11 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
       protectiveResponses: 'Conservadas',
       balanceSittingAndStanding: 'Funcional',
       transferAbility: 'Autónomo',
-      gaitObservation: currentMotorStatus || 'Marcha activa',
+      gaitObservation: currentMotorStatus || '',
       sensoryProfile: 'Evaluado mediante SPM-2',
       patientAgeCategory: ageDecision,
       followsCommands: followsCommandsDecision,
-      hineExam: ageDecision === 'menor_2_anos' ? {
-        // 1. Pares Craneales
-        facialAnimation: hineFacialAnimation,
-        eyeMovements: hineEyeMovements,
-        visualFollow: hineVisualFollow,
-        auditoryResponse: hineAuditoryResponse,
-        suckSwallow: hineSuckSwallow,
-        cranialNervesSubtotal: hineCranialSubtotal,
-
-        // 2. Postura
-        headPosture: hineHeadPosture,
-        trunkPosture: hineTrunkPosture,
-        armPosture: hineArmPosture,
-        handsPosture: hineHandsPosture,
-        legPosture: hineLegPosture,
-        legsSupineProne: hineLegsSupineProne,
-        feetPosture: hineFeetPosture,
-        postureSubtotal: hinePostureSubtotal,
-
-        // 3. Movimientos
-        movementsQuantity: hineMovementsQuantity,
-        movementsQuality: hineMovementsQuality,
-        movementsSubtotal: hineMovementsSubtotal,
-
-        // 4. Tono Muscular
-        scarfSign: hineScarfSign,
-        passiveShoulderElevation: hinePassiveShoulderElevation,
-        pronationSupination: hinePronationSupination,
-        adductorsAngle: hineAdductorsAngle,
-        poplitealAngle: hinePoplitealAngle,
-        ankleDorsiflexionAngle: hineAnkleDorsiflexionAngle,
-        pullToSit: hinePullToSit,
-        ventralSuspension: hineVentralSuspension,
-        toneSubtotal: hineToneSubtotal,
-
-        // 5. Reflejos y Reacciones
-        armProtectionReaction: hineArmProtectionReaction,
-        verticalSuspension: hineVerticalSuspension,
-        lateralTilting: hineLateralTilting,
-        forwardParachute: hineForwardParachute,
-        tendonReflexes: hineTendonReflexes,
-        reflexesSubtotal: hineReflexesSubtotal,
-
-        // Resumen Global
-        totalScore: hineTotalScore,
-        riskLevel: hineRiskLevel,
-
-        // Sección 2: Hitos Motores
-        motorMilestones: {
-          headControl: hineMotorHeadControl,
-          sitting: hineMotorSitting,
-          voluntaryGrasp: hineMotorVoluntaryGrasp,
-          supineKicking: hineMotorSupineKicking,
-          rolling: hineMotorRolling,
-          crawling: hineMotorCrawling,
-          standing: hineMotorStanding,
-          walking: hineMotorWalking,
-        },
-
-        // Sección 3: Comportamiento
-        behavior: {
-          consciousState: hineBehaviorConscious,
-          emotionalState: hineBehaviorEmotional,
-          socialOrientation: hineBehaviorSocial,
-        },
-
-        clinicalObservations: hineObservations
-      } : undefined,
+      hineExam: ageDecision === 'menor_2_anos' && hineHasData ? hinePayload : undefined,
       psychomotorObservation: (ageDecision === 'mayor_2_anos' && !followsCommandsDecision) ? {
         movementsFrequent: arnaizMovementsFrequent,
         movementsQuality: arnaizMovementsQuality,
@@ -1057,28 +1359,7 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
         profileResult: bpmProfileResult,
         conclusions: bpmConclusions
       } : undefined,
-      spmSensoryMeasure: {
-        socialParticipationScore: spmSocial,
-        socialParticipationRange: getSpmRange(spmSocial),
-        visionScore: spmVision,
-        visionRange: getSpmRange(spmVision),
-        hearingScore: spmHearing,
-        hearingRange: getSpmRange(spmHearing),
-        touchScore: spmTouch,
-        touchRange: getSpmRange(spmTouch),
-        tasteSmellScore: spmTasteSmell,
-        tasteSmellRange: getSpmRange(spmTasteSmell),
-        bodyAwarenessScore: spmBodyAwareness,
-        bodyAwarenessRange: getSpmRange(spmBodyAwareness),
-        balanceMotionScore: spmBalanceMotion,
-        balanceMotionRange: getSpmRange(spmBalanceMotion),
-        planningIdeasScore: spmPlanningIdeas,
-        planningIdeasRange: getSpmRange(spmPlanningIdeas),
-        totalSensoryScore: spmTotal,
-        totalSensoryRange: spmTotal < 125 ? 'Típico (40-59)' : spmTotal <= 155 ? 'Dificultades Moderadas (60-69)' : 'Disfunción Severa (70-80)',
-        applicationMethod: spmApplicationMethod,
-        respondentName: spmRespondentName
-      },
+      spmSensoryMeasure: buildSpmSensoryMeasurePayload(),
       cifCodes: selectedCifCodes,
       functionalDiagnosisCIF,
       therapeuticGoalsShortTerm,
@@ -1088,6 +1369,23 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
       schoolRecommendations,
       homeAndSchoolRecommendations: homeAndSchoolRecommendations || [homeRecommendations, schoolRecommendations].filter(Boolean).join('\n\n')
     };
+
+    const existingRelation = evaluationsData[patientId]?.familyObservationRelation;
+    if (existingRelation) {
+      data.familyObservationRelation = existingRelation;
+    } else if (currentPatient) {
+      const rel = generateFamilyObservationRelation({
+        childName: `${currentPatient.firstName} ${currentPatient.lastName}`,
+        birthDate: patientBirthDate || currentPatient.birthDate,
+        anamnesis: anamnesisData[patientId],
+        evaluations: data,
+        spmRecords: patientSpmRecords
+      });
+      data.familyObservationRelation = {
+        ...rel,
+        updatedAt: new Date().toISOString()
+      };
+    }
 
     onSaveEvaluations(patientId, data);
   };
@@ -1109,6 +1407,8 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
       followsCommandsDecision,
       caregiverName,
       caregiverPhone,
+      caregiverAddress,
+      caregiverEmail,
       schoolOrCenter,
       educationalLevel,
       pieSupport,
@@ -1160,6 +1460,7 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
       headCircumferenceCm,
       cranialTreatmentIndication,
       // HINE
+      hineEvaluationDate,
       hineFacialAnimation,
       hineEyeMovements,
       hineVisualFollow,
@@ -1170,7 +1471,6 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
       hineArmPosture,
       hineHandsPosture,
       hineLegPosture,
-      hineLegsSupineProne,
       hineFeetPosture,
       hineMovementsQuantity,
       hineMovementsQuality,
@@ -1269,16 +1569,17 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
   }, [
     patientFirstName, patientLastName, patientRut, patientBirthDate, patientGender, patientDiagnosis,
     patientEmergencyName, patientEmergencyPhone,
-    ageDecision, followsCommandsDecision, caregiverName, caregiverPhone, schoolOrCenter, educationalLevel, pieSupport,
+    ageDecision, followsCommandsDecision, caregiverName, caregiverPhone, caregiverAddress, caregiverEmail,
+    schoolOrCenter, educationalLevel, pieSupport,
     householdMembers, consultationReason, problemNoticedWhen, specialistsVisited, previousTreatments, familyExpectations,
     pregnancyHistory, gestationalAgeWeeks, birthWeightGrams, birthLengthCm, birthType, birthPresentation, apgarScore,
     neonatalComplications, feedingType, colic, sleepPattern, hipXrayScreening, headControlMonths, independentSittingMonths, crawlingMonths,
     standingMonths, walkingMonths, firstWords, firstPhrases, languageDifficulties, currentMotorStatus, followsInstructionsText,
     isRestless, playsAloneOrAccompanied, bedtimeRoutine, nightmares, hasFears, strangerReaction, tantrums, appearsSad,
     familyRelationships, schoolRelationships, leisureActivities, familyDiagnoses, pharmacology, cranialD1Mm, cranialD2Mm,
-    cranialApMm, cranialBpMm, headCircumferenceCm, cranialTreatmentIndication, hineFacialAnimation, hineEyeMovements,
+    cranialApMm, cranialBpMm, headCircumferenceCm, cranialTreatmentIndication, hineEvaluationDate, hineFacialAnimation, hineEyeMovements,
     hineVisualFollow, hineAuditoryResponse, hineSuckSwallow, hineHeadPosture, hineTrunkPosture, hineArmPosture, hineHandsPosture,
-    hineLegPosture, hineLegsSupineProne, hineFeetPosture, hineMovementsQuantity, hineMovementsQuality, hineScarfSign,
+    hineLegPosture, hineFeetPosture, hineMovementsQuantity, hineMovementsQuality, hineScarfSign,
     hinePassiveShoulderElevation, hinePronationSupination, hineAdductorsAngle, hinePoplitealAngle, hineAnkleDorsiflexionAngle,
     hinePullToSit, hineVentralSuspension, hineArmProtectionReaction, hineVerticalSuspension, hineLateralTilting,
     hineForwardParachute, hineTendonReflexes, hineMotorHeadControl, hineMotorSitting, hineMotorVoluntaryGrasp,
@@ -1321,8 +1622,52 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
     }
   }, [getFormSnapshot]);
 
+  const handleSaveSingleHineByDate = useCallback(async () => {
+    if (!currentPatient) return;
+    const hinePayload = buildHinePayload(currentPatient.id);
+    const summary = evaluateHINE(hinePayload);
+    if (!summary.hasAnyData) {
+      setHineStatusBanner({
+        type: 'error',
+        text: 'Ingresa al menos un ítem, hito u observación del HINE antes de guardar esta fecha.'
+      });
+      return;
+    }
+
+    setHineSaving(true);
+    setHineStatusBanner(null);
+    try {
+      const saved = await saveHineEvaluation(currentPatient.id, hineEvaluationDate, hinePayload);
+      setSavedHineHistory(prev => {
+        const filtered = prev.filter(r => r.id !== saved.id);
+        return [saved, ...filtered].sort((a, b) => (b.evaluationDate || '').localeCompare(a.evaluationDate || ''));
+      });
+      saveEvaluationsToState(currentPatient.id);
+      setHineStatusBanner({
+        type: 'success',
+        text: `HINE (${formatDateDMY(hineEvaluationDate)}) guardado en Firebase: ${summary.displayStatus}.`
+      });
+    } catch (err: any) {
+      setHineStatusBanner({
+        type: 'error',
+        text: err?.message || 'Error al guardar el HINE en Firebase.'
+      });
+    } finally {
+      setHineSaving(false);
+    }
+  }, [currentPatient, hineEvaluationDate, buildHinePayload, saveEvaluationsToState]);
+
   const handleSaveAll = useCallback(() => {
     if (!currentPatient) return;
+
+    if (!isValidOptionalEmail(caregiverEmail)) {
+      setCaregiverEmailError('Ingresa un correo electrónico válido (ej: apoderado@correo.cl).');
+      setActiveSection('anamnesis');
+      setSavedSuccessAlert('⚠️ Corrige el formato del correo electrónico del apoderado antes de guardar.');
+      setTimeout(() => setSavedSuccessAlert(null), 4000);
+      return;
+    }
+    setCaregiverEmailError(null);
 
     // 1. Update patient primary record
     const updatedPatient: User = {
@@ -1334,6 +1679,7 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
       gender: patientGender,
       role: 'Padre/Niño',
       diagnosis: patientDiagnosis.trim() || consultationReason.trim() || currentPatient.diagnosis,
+      progressReportIntervalSessions: Math.max(1, Number(progressIntervalSessions) || 10),
       emergencyContact: {
         name: patientEmergencyName.trim() || caregiverName.trim() || currentPatient.emergencyContact?.name || 'Tutor legal',
         relationship: currentPatient.emergencyContact?.relationship || 'Tutor',
@@ -1353,6 +1699,26 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
     // 2. Save Anamnesis and Evaluations
     saveAnamnesisToState(currentPatient.id);
     saveEvaluationsToState(currentPatient.id);
+
+    // 2.B Also persist dated HINE record when active and populated
+    if (ageDecision === 'menor_2_anos') {
+      const hinePayload = buildHinePayload(currentPatient.id);
+      if (evaluateHINE(hinePayload).hasAnyData) {
+        saveHineEvaluation(currentPatient.id, hineEvaluationDate, hinePayload)
+          .then(saved => {
+            setSavedHineHistory(prev => {
+              const filtered = prev.filter(r => r.id !== saved.id);
+              return [saved, ...filtered].sort((a, b) => (b.evaluationDate || '').localeCompare(a.evaluationDate || ''));
+            });
+          })
+          .catch((err: any) => {
+            setHineStatusBanner({
+              type: 'error',
+              text: err?.message || 'Error al sincronizar el HINE con Firebase.'
+            });
+          });
+      }
+    }
 
     // 3. Clear dirty state and record timestamp
     lastSavedSnapshotRef.current = getFormSnapshot();
@@ -1375,10 +1741,14 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
     patientEmergencyPhone, 
     consultationReason, 
     caregiverName, 
-    caregiverPhone, 
+    caregiverPhone,
+    caregiverEmail,
+    ageDecision,
+    hineEvaluationDate,
     onUpdatePatient, 
     saveAnamnesisToState, 
-    saveEvaluationsToState, 
+    saveEvaluationsToState,
+    buildHinePayload,
     getFormSnapshot
   ]);
 
@@ -1396,10 +1766,23 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
 
   const handleGenerateAndOpenReport = () => {
     if (!currentPatient) return;
+
+    if (!isValidOptionalEmail(caregiverEmail)) {
+      setCaregiverEmailError('Ingresa un correo electrónico válido (ej: apoderado@correo.cl).');
+      setActiveSection('anamnesis');
+      setSavedSuccessAlert('⚠️ Corrige el formato del correo electrónico del apoderado antes de generar el informe.');
+      setTimeout(() => setSavedSuccessAlert(null), 4000);
+      return;
+    }
+    setCaregiverEmailError(null);
+
     saveAnamnesisToState();
     saveEvaluationsToState();
     lastSavedSnapshotRef.current = getFormSnapshot();
     setHasUnsavedChanges(false);
+
+    const hinePayload = buildHinePayload(currentPatient.id);
+    const hineHasData = evaluateHINE(hinePayload).hasAnyData;
 
     const report: ComprehensiveReport = {
       id: `comprep_${currentPatient.id}_${Date.now()}`,
@@ -1421,6 +1804,8 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
         ageCategory: ageDecision === 'menor_2_anos' ? 'bebe_hasta_18_meses' : 'mayor_2_anos',
         caregiverName,
         caregiverPhone,
+        caregiverAddress,
+        caregiverEmail,
         schoolOrCenter,
         educationalLevel,
         pieSupport,
@@ -1469,19 +1854,7 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
         pharmacology,
         assistiveDevices: 'Ninguna',
         allergicConditions: 'Sin alergias',
-        cranialMeasurements: ageDecision === 'menor_2_anos' ? {
-          d1Mm: cranialD1Mm,
-          d2Mm: cranialD2Mm,
-          differenceMm: cranialDifference,
-          cvaiPercent: cranialCvai,
-          plagiocephalySeverity,
-          apMm: cranialApMm,
-          bpMm: cranialBpMm,
-          cephalicIndex,
-          brachycephalyClassification,
-          headCircumferenceCm,
-          treatmentIndication: cranialTreatmentIndication
-        } : undefined
+        cranialMeasurements: buildCranialMeasurementsPayload()
       },
       evaluations: {
         id: `eval_${currentPatient.id}`,
@@ -1503,70 +1876,11 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
         protectiveResponses: 'Conservadas',
         balanceSittingAndStanding: 'Funcional',
         transferAbility: 'Autónomo',
-        gaitObservation: currentMotorStatus || 'Marcha activa',
+        gaitObservation: currentMotorStatus || '',
         sensoryProfile: 'Evaluado mediante SPM-2',
         patientAgeCategory: ageDecision,
         followsCommands: followsCommandsDecision,
-        hineExam: ageDecision === 'menor_2_anos' ? {
-          facialAnimation: hineFacialAnimation,
-          eyeMovements: hineEyeMovements,
-          visualFollow: hineVisualFollow,
-          auditoryResponse: hineAuditoryResponse,
-          suckSwallow: hineSuckSwallow,
-          cranialNervesSubtotal: hineCranialSubtotal,
-
-          headPosture: hineHeadPosture,
-          trunkPosture: hineTrunkPosture,
-          armPosture: hineArmPosture,
-          handsPosture: hineHandsPosture,
-          legPosture: hineLegPosture,
-          legsSupineProne: hineLegsSupineProne,
-          feetPosture: hineFeetPosture,
-          postureSubtotal: hinePostureSubtotal,
-
-          movementsQuantity: hineMovementsQuantity,
-          movementsQuality: hineMovementsQuality,
-          movementsSubtotal: hineMovementsSubtotal,
-
-          scarfSign: hineScarfSign,
-          passiveShoulderElevation: hinePassiveShoulderElevation,
-          pronationSupination: hinePronationSupination,
-          adductorsAngle: hineAdductorsAngle,
-          poplitealAngle: hinePoplitealAngle,
-          ankleDorsiflexionAngle: hineAnkleDorsiflexionAngle,
-          pullToSit: hinePullToSit,
-          ventralSuspension: hineVentralSuspension,
-          toneSubtotal: hineToneSubtotal,
-
-          armProtectionReaction: hineArmProtectionReaction,
-          verticalSuspension: hineVerticalSuspension,
-          lateralTilting: hineLateralTilting,
-          forwardParachute: hineForwardParachute,
-          tendonReflexes: hineTendonReflexes,
-          reflexesSubtotal: hineReflexesSubtotal,
-
-          totalScore: hineTotalScore,
-          riskLevel: hineRiskLevel,
-
-          motorMilestones: {
-            headControl: hineMotorHeadControl,
-            sitting: hineMotorSitting,
-            voluntaryGrasp: hineMotorVoluntaryGrasp,
-            supineKicking: hineMotorSupineKicking,
-            rolling: hineMotorRolling,
-            crawling: hineMotorCrawling,
-            standing: hineMotorStanding,
-            walking: hineMotorWalking,
-          },
-
-          behavior: {
-            consciousState: hineBehaviorConscious,
-            emotionalState: hineBehaviorEmotional,
-            socialOrientation: hineBehaviorSocial,
-          },
-
-          clinicalObservations: hineObservations
-        } : undefined,
+        hineExam: ageDecision === 'menor_2_anos' && hineHasData ? hinePayload : undefined,
         psychomotorObservation: (ageDecision === 'mayor_2_anos' && !followsCommandsDecision) ? {
           movementsFrequent: arnaizMovementsFrequent,
           movementsQuality: arnaizMovementsQuality,
@@ -1624,28 +1938,7 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
           profileResult: bpmProfileResult,
           conclusions: bpmConclusions
         } : undefined,
-        spmSensoryMeasure: {
-          socialParticipationScore: spmSocial,
-          socialParticipationRange: getSpmRange(spmSocial),
-          visionScore: spmVision,
-          visionRange: getSpmRange(spmVision),
-          hearingScore: spmHearing,
-          hearingRange: getSpmRange(spmHearing),
-          touchScore: spmTouch,
-          touchRange: getSpmRange(spmTouch),
-          tasteSmellScore: spmTasteSmell,
-          tasteSmellRange: getSpmRange(spmTasteSmell),
-          bodyAwarenessScore: spmBodyAwareness,
-          bodyAwarenessRange: getSpmRange(spmBodyAwareness),
-          balanceMotionScore: spmBalanceMotion,
-          balanceMotionRange: getSpmRange(spmBalanceMotion),
-          planningIdeasScore: spmPlanningIdeas,
-          planningIdeasRange: getSpmRange(spmPlanningIdeas),
-          totalSensoryScore: spmTotal,
-          totalSensoryRange: spmTotal < 125 ? 'Típico (40-59)' : spmTotal <= 155 ? 'Dificultades Moderadas (60-69)' : 'Disfunción Severa (70-80)',
-          applicationMethod: spmApplicationMethod,
-          respondentName: spmRespondentName
-        },
+        spmSensoryMeasure: buildSpmSensoryMeasurePayload(),
         cifCodes: selectedCifCodes,
         functionalDiagnosisCIF,
         therapeuticGoalsShortTerm,
@@ -1658,6 +1951,19 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
       clinicalSummary: functionalDiagnosisCIF || `Evaluación clínica y neuropsicomotriz completada satisfactoriamente.`,
       planAndFollowUp: treatmentPlan || 'Continuar plan de neurorehabilitación kinésica.'
     };
+
+    const computedRel = evaluationsData[currentPatient.id]?.familyObservationRelation || {
+      ...generateFamilyObservationRelation({
+        childName: report.patientName,
+        birthDate: report.patientBirthDate,
+        anamnesis: report.anamnesis,
+        evaluations: report.evaluations,
+        spmRecords: patientSpmRecords
+      }),
+      lastUpdated: new Date().toISOString()
+    };
+    report.evaluations.familyObservationRelation = computedRel;
+    report.familyObservationRelation = computedRel;
 
     onGenerateReport(report);
   };
@@ -1786,6 +2092,57 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
 
       </div>
 
+      {/* Configurador de Informe de Progreso por Usuario */}
+      {currentPatient && (() => {
+        const patientSessionsCount = progressNotes.filter(n => n.patientId === currentPatient.id).length;
+        const intervalTarget = Math.max(1, Number(progressIntervalSessions) || 10);
+        const isProgressDue = patientSessionsCount >= intervalTarget;
+        return (
+          <div className={`rounded-2xl p-4 border flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs ${
+            isProgressDue ? 'bg-amber-50/90 border-amber-300 text-amber-950' : 'bg-slate-50 border-slate-200 text-slate-800'
+          }`}>
+            <div className="flex items-center gap-3 flex-wrap">
+              <div className={`px-2.5 py-1 rounded-xl text-[11px] font-black uppercase tracking-wider ${
+                isProgressDue ? 'bg-amber-500 text-white animate-pulse' : 'bg-cyan-100 text-cyan-800'
+              }`}>
+                {isProgressDue ? '⚠️ Corresponde informe de progreso' : 'Seguimiento de Progreso'}
+              </div>
+              <span className="text-xs font-semibold">
+                Sesiones registradas: <strong>{patientSessionsCount}</strong> · Frecuencia sugerida cada
+              </span>
+              <input
+                type="number"
+                min={1}
+                max={100}
+                value={progressIntervalSessions}
+                onChange={e => {
+                  const val = Math.max(1, Number(e.target.value) || 1);
+                  setProgressIntervalSessions(val);
+                  if (onUpdatePatient && currentPatient) {
+                    onUpdatePatient({
+                      ...currentPatient,
+                      progressReportIntervalSessions: val
+                    });
+                  }
+                }}
+                className="w-16 px-2 py-1 text-xs font-black text-center bg-white border border-slate-300 rounded-lg focus:ring-2 focus:ring-cyan-500 outline-hidden"
+              />
+              <span className="text-xs text-slate-600">sesiones (defecto 10)</span>
+            </div>
+            {onOpenProgressReport && (
+              <button
+                type="button"
+                onClick={onOpenProgressReport}
+                className="flex items-center gap-1.5 px-4 py-2 bg-cyan-700 hover:bg-cyan-600 text-white text-xs font-bold rounded-xl shadow-xs transition-colors cursor-pointer shrink-0"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                <span>Generar informe de progreso</span>
+              </button>
+            )}
+          </div>
+        );
+      })()}
+
       {/* Sub-mode: CREATE NEW USER FORM (if toggled) */}
       {isCreatingNew && (
         <div className="bg-white border border-blue-200 rounded-2xl p-6 shadow-xs space-y-4 animate-in slide-in-from-top-4">
@@ -1868,6 +2225,64 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                 <option value="mayor_2_anos">Mayor o igual a 2 años</option>
                 <option value="menor_2_anos">Menor de 2 años (Lactante)</option>
               </select>
+            </div>
+
+            <div>
+              <label className="font-bold text-slate-700 block mb-1">Nombre del Apoderado / Tutor</label>
+              <input
+                type="text"
+                value={newCaregiverName}
+                onChange={e => setNewCaregiverName(e.target.value)}
+                placeholder="Nombre completo del apoderado"
+                className="w-full px-3 py-2 border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500 outline-hidden"
+              />
+            </div>
+
+            <div>
+              <label className="font-bold text-slate-700 block mb-1">Teléfono del Apoderado</label>
+              <input
+                type="text"
+                value={newCaregiverPhone}
+                onChange={e => setNewCaregiverPhone(e.target.value)}
+                placeholder="+56 9 xxxx xxxx"
+                className="w-full px-3 py-2 border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500 outline-hidden"
+              />
+            </div>
+
+            <div>
+              <label className="font-bold text-slate-700 block mb-1">Correo Electrónico del Apoderado</label>
+              <input
+                type="email"
+                value={newCaregiverEmail}
+                onChange={e => {
+                  const val = e.target.value;
+                  setNewCaregiverEmail(val);
+                  if (isValidOptionalEmail(val)) setNewCaregiverEmailError(null);
+                }}
+                onBlur={() => {
+                  if (!isValidOptionalEmail(newCaregiverEmail)) {
+                    setNewCaregiverEmailError('Ingresa un correo electrónico válido (ej: apoderado@correo.cl).');
+                  }
+                }}
+                placeholder="apoderado@correo.cl"
+                className={`w-full px-3 py-2 border rounded-xl focus:ring-2 focus:ring-blue-500 outline-hidden ${
+                  newCaregiverEmailError ? 'border-rose-400 bg-rose-50/40' : 'border-slate-300'
+                }`}
+              />
+              {newCaregiverEmailError && (
+                <p className="text-[11px] font-semibold text-rose-600 mt-1">{newCaregiverEmailError}</p>
+              )}
+            </div>
+
+            <div className="sm:col-span-3">
+              <label className="font-bold text-slate-700 block mb-1">Dirección del Apoderado</label>
+              <input
+                type="text"
+                value={newCaregiverAddress}
+                onChange={e => setNewCaregiverAddress(e.target.value)}
+                placeholder="Calle, número, departamento, comuna"
+                className="w-full px-3 py-2 border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500 outline-hidden"
+              />
             </div>
 
             <div className="sm:col-span-3 flex justify-end gap-2 pt-2 border-t border-slate-100">
@@ -2203,6 +2618,42 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                   </div>
 
                   <div>
+                    <label className="font-bold text-slate-700 block mb-1">Correo Electrónico del Apoderado</label>
+                    <input
+                      type="email"
+                      value={caregiverEmail}
+                      onChange={e => {
+                        const val = e.target.value;
+                        setCaregiverEmail(val);
+                        if (isValidOptionalEmail(val)) setCaregiverEmailError(null);
+                      }}
+                      onBlur={() => {
+                        if (!isValidOptionalEmail(caregiverEmail)) {
+                          setCaregiverEmailError('Ingresa un correo electrónico válido (ej: apoderado@correo.cl).');
+                        }
+                      }}
+                      placeholder="apoderado@correo.cl"
+                      className={`w-full px-3 py-2 border rounded-xl focus:ring-2 focus:ring-blue-500 outline-hidden ${
+                        caregiverEmailError ? 'border-rose-400 bg-rose-50/40' : 'border-slate-300'
+                      }`}
+                    />
+                    {caregiverEmailError && (
+                      <p className="text-[11px] font-semibold text-rose-600 mt-1">{caregiverEmailError}</p>
+                    )}
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="font-bold text-slate-700 block mb-1">Dirección del Apoderado</label>
+                    <input
+                      type="text"
+                      value={caregiverAddress}
+                      onChange={e => setCaregiverAddress(e.target.value)}
+                      placeholder="Calle, número, departamento, comuna"
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500 outline-hidden"
+                    />
+                  </div>
+
+                  <div>
                     <label className="font-bold text-slate-700 block mb-1">Colegio / Jardín / Curso</label>
                     <input
                       type="text"
@@ -2505,6 +2956,17 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                       className="w-full px-3 py-2 border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500 outline-hidden"
                     />
                   </div>
+
+                  <div className="sm:col-span-2 lg:col-span-3">
+                    <label className="font-bold text-slate-700 block mb-1">Estado motor actual (observación en ficha e informe)</label>
+                    <textarea
+                      rows={3}
+                      value={currentMotorStatus}
+                      onChange={e => setCurrentMotorStatus(e.target.value)}
+                      placeholder="Describe el control postural actual, transiciones motrices, desplazamientos, marcha, equilibrio y apoyos funcionales observados..."
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500 outline-hidden"
+                    />
+                  </div>
                 </div>
               </div>
 
@@ -2590,7 +3052,7 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                   </div>
                   <div>
                     <span className="text-xs font-bold text-slate-800 block">
-                      Anamnesis Pediátrica de {currentPatient ? `${currentPatient.firstName} ${currentPatient.lastName}` : 'Paciente'}
+                      Anamnesis Pediátrica de {currentPatient ? `${currentPatient.firstName} ${currentPatient.lastName}` : 'Usuario'}
                     </span>
                     <span className="text-[11px] text-slate-500">
                       Datos personales, perinatales, hitos motores y antecedentes clínicos
@@ -2640,7 +3102,7 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                 <div>
                   <div className="flex items-center gap-2">
                     <span className="text-[10px] font-black uppercase tracking-wider bg-sky-700 text-white px-2 py-0.5 rounded-full">
-                      HINE Oficial (v08.02.19)
+                      HINE Oficial (26 Ítems · v08.02.19)
                     </span>
                     <span className="text-[10px] font-bold text-sky-900 bg-white px-2 py-0.5 rounded-full border border-sky-300">
                       Optimalidad Máx. 78 Pts
@@ -2651,45 +3113,122 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                     <span>Examen Neurológico Infantil de Hammersmith (HINE)</span>
                   </h3>
                   <p className="text-xs text-sky-800 mt-0.5">
-                    Evaluación neurológica estandarizada de 0 a 24 meses. Puntajes de 0 a 3 por ítem (si no es óptima pero no mala para 1, otorgue 2).
+                    Evaluación neurológica estandarizada de 0 a 24 meses (26 ítems puntuados de 0 a 3). Si falta algún ítem, el puntaje global figura como &quot;Incompleto&quot;.
                   </p>
                 </div>
                 <div className="bg-white px-5 py-3 rounded-2xl border border-sky-200 text-right shrink-0 shadow-xs">
                   <span className="text-[10px] text-slate-500 uppercase font-bold block">Puntaje Global HINE</span>
                   <div className="text-xl font-black text-sky-700 font-mono">
-                    {hineTotalScore} <span className="text-xs font-normal text-slate-400">/ 78 pts</span>
+                    {hineLiveSummary.isComplete ? (
+                      <>{hineLiveSummary.totalScore} <span className="text-xs font-normal text-slate-400">/ 78 pts</span></>
+                    ) : (
+                      <span>{hineLiveSummary.answeredItems === 0 ? 'Sin evaluar' : 'Incompleto'}</span>
+                    )}
                   </div>
                   <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full inline-block mt-0.5 ${
-                    hineRiskLevel.includes('Óptimo') ? 'bg-emerald-100 text-emerald-800' :
-                    hineRiskLevel.includes('Leve') ? 'bg-amber-100 text-amber-800' :
+                    !hineLiveSummary.isComplete ? 'bg-slate-100 text-slate-700' :
+                    hineLiveSummary.riskLabel.includes('Óptimo') ? 'bg-emerald-100 text-emerald-800' :
+                    hineLiveSummary.riskLabel.includes('Limítrofe') ? 'bg-amber-100 text-amber-800' :
                     'bg-rose-100 text-rose-800'
                   }`}>
-                    {hineRiskLevel}
+                    {hineLiveSummary.displayStatus}
                   </span>
                 </div>
+              </div>
+
+              {/* BARRA DE FECHA HINE, GUARDADO POR FECHA E HISTORIAL */}
+              <div className="bg-white border border-sky-200 rounded-2xl p-4 space-y-3 shadow-2xs">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
+                      <Calendar className="w-3.5 h-3.5 text-sky-600" />
+                      <span>Fecha de evaluación HINE:</span>
+                    </label>
+                    <input
+                      type="date"
+                      value={hineEvaluationDate}
+                      onChange={e => setHineEvaluationDate(e.target.value)}
+                      className="px-3 py-1.5 border border-slate-300 rounded-xl text-xs font-semibold bg-slate-50"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const today = new Date().toISOString().slice(0, 10);
+                        applyHineToFormState(null, today);
+                        setHineStatusBanner(null);
+                      }}
+                      className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs rounded-xl transition-colors cursor-pointer"
+                    >
+                      + Nueva fecha en blanco
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={hineSaving}
+                    onClick={handleSaveSingleHineByDate}
+                    className="flex items-center gap-1.5 px-4 py-2 bg-sky-700 hover:bg-sky-600 disabled:opacity-60 text-white text-xs font-bold rounded-xl shadow-xs transition-colors cursor-pointer"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>{hineSaving ? 'Guardando HINE...' : `Guardar HINE (${formatDateDMY(hineEvaluationDate)})`}</span>
+                  </button>
+                </div>
+
+                {hineStatusBanner && (
+                  <div className={`px-3 py-2 rounded-xl text-xs font-semibold border ${
+                    hineStatusBanner.type === 'success'
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                      : 'bg-rose-50 border-rose-200 text-rose-800'
+                  }`}>
+                    {hineStatusBanner.text}
+                  </div>
+                )}
+
+                {savedHineHistory.length > 0 && (
+                  <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] font-bold text-slate-600 mr-1">Registros HINE guardados:</span>
+                    {savedHineHistory.map(rec => (
+                      <button
+                        key={rec.id}
+                        type="button"
+                        onClick={() => {
+                          applyHineToFormState(rec.hine, rec.evaluationDate);
+                          setHineStatusBanner(null);
+                        }}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                          rec.evaluationDate === hineEvaluationDate
+                            ? 'bg-sky-600 text-white border-sky-600'
+                            : 'bg-sky-50 text-sky-900 border-sky-200 hover:bg-sky-100'
+                        }`}
+                      >
+                        {formatDateDMY(rec.evaluationDate)} · {rec.isComplete && rec.totalScore !== null ? `${rec.totalScore}/78 pts` : `Incompleto (${rec.answeredItems}/26)`}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* RESUMEN DE PUNTUACIONES POR SECCIÓN */}
               <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-center text-xs">
                 <div className="p-2.5 bg-white border border-slate-200 rounded-xl">
                   <span className="text-[10px] text-slate-500 block">Nervios Craneales</span>
-                  <strong className="text-slate-900 font-mono">{hineCranialSubtotal}/15</strong>
+                  <strong className="text-slate-900 font-mono">{hineLiveSummary.sections.cranialNerves.displayBadge}</strong>
                 </div>
                 <div className="p-2.5 bg-white border border-slate-200 rounded-xl">
                   <span className="text-[10px] text-slate-500 block">Postura</span>
-                  <strong className="text-slate-900 font-mono">{hinePostureSubtotal}/18</strong>
+                  <strong className="text-slate-900 font-mono">{hineLiveSummary.sections.posture.displayBadge}</strong>
                 </div>
                 <div className="p-2.5 bg-white border border-slate-200 rounded-xl">
                   <span className="text-[10px] text-slate-500 block">Movimientos</span>
-                  <strong className="text-slate-900 font-mono">{hineMovementsSubtotal}/6</strong>
+                  <strong className="text-slate-900 font-mono">{hineLiveSummary.sections.movements.displayBadge}</strong>
                 </div>
                 <div className="p-2.5 bg-white border border-slate-200 rounded-xl">
                   <span className="text-[10px] text-slate-500 block">Tono Muscular</span>
-                  <strong className="text-slate-900 font-mono">{hineToneSubtotal}/24</strong>
+                  <strong className="text-slate-900 font-mono">{hineLiveSummary.sections.tone.displayBadge}</strong>
                 </div>
                 <div className="p-2.5 bg-white border border-slate-200 rounded-xl col-span-2 sm:col-span-1">
                   <span className="text-[10px] text-slate-500 block">Reflejos y Reacciones</span>
-                  <strong className="text-slate-900 font-mono">{hineReflexesSubtotal}/15</strong>
+                  <strong className="text-slate-900 font-mono">{hineLiveSummary.sections.reflexesAndReactions.displayBadge}</strong>
                 </div>
               </div>
 
@@ -2698,10 +3237,10 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                 <div className="flex items-center justify-between border-b border-slate-200 pb-2">
                   <h4 className="font-bold text-xs uppercase tracking-wider text-slate-900 flex items-center gap-2">
                     <span className="w-5 h-5 rounded-full bg-sky-600 text-white flex items-center justify-center text-[11px] font-black">1</span>
-                    <span>1. Función de los Nervios Craneales (Máx. 15 puntos)</span>
+                    <span>1. Función de los Nervios Craneales (5 ítems · Máx. 15 puntos)</span>
                   </h4>
                   <span className="font-mono font-bold text-xs text-sky-700 bg-sky-50 px-2.5 py-0.5 rounded-lg border border-sky-200">
-                    Subtotal: {hineCranialSubtotal} / 15
+                    Subtotal: {hineLiveSummary.sections.cranialNerves.displayFraction}
                   </span>
                 </div>
 
@@ -2709,10 +3248,11 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                   <div>
                     <label className="font-semibold text-slate-700 block mb-1">Apariencia facial</label>
                     <select
-                      value={hineFacialAnimation}
-                      onChange={e => setHineFacialAnimation(Number(e.target.value))}
+                      value={hineFacialAnimation ?? ''}
+                      onChange={e => setHineFacialAnimation(e.target.value === '' ? undefined : Number(e.target.value))}
                       className="w-full px-2.5 py-1.5 border border-slate-300 rounded-xl text-xs bg-slate-50"
                     >
+                      <option value="">-- Sin evaluar --</option>
                       <option value={3}>3 - Sonríe o reacciona cerrando ojos y muecas</option>
                       <option value={2}>2 - Respuesta intermedia / parcial</option>
                       <option value={1}>1 - Cierra ojos no fuertemente, pobre expresión</option>
@@ -2723,10 +3263,11 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                   <div>
                     <label className="font-semibold text-slate-700 block mb-1">Movimientos oculares</label>
                     <select
-                      value={hineEyeMovements}
-                      onChange={e => setHineEyeMovements(Number(e.target.value))}
+                      value={hineEyeMovements ?? ''}
+                      onChange={e => setHineEyeMovements(e.target.value === '' ? undefined : Number(e.target.value))}
                       className="w-full px-2.5 py-1.5 border border-slate-300 rounded-xl text-xs bg-slate-50"
                     >
+                      <option value="">-- Sin evaluar --</option>
                       <option value={3}>3 - Conjugado normal</option>
                       <option value={2}>2 - Intermedio / leve desviación</option>
                       <option value={1}>1 - Intermitente desviación u oscilación</option>
@@ -2737,10 +3278,11 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                   <div>
                     <label className="font-semibold text-slate-700 block mb-1">Respuesta visual (fijar y seguir)</label>
                     <select
-                      value={hineVisualFollow}
-                      onChange={e => setHineVisualFollow(Number(e.target.value))}
+                      value={hineVisualFollow ?? ''}
+                      onChange={e => setHineVisualFollow(e.target.value === '' ? undefined : Number(e.target.value))}
                       className="w-full px-2.5 py-1.5 border border-slate-300 rounded-xl text-xs bg-slate-50"
                     >
+                      <option value="">-- Sin evaluar --</option>
                       <option value={3}>3 - Sigue al objetivo en un arco completo</option>
                       <option value={2}>2 - Sigue parcialmente</option>
                       <option value={1}>1 - Arco incompleto o asimétrico</option>
@@ -2751,10 +3293,11 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                   <div>
                     <label className="font-semibold text-slate-700 block mb-1">Respuesta auditiva (sonajero)</label>
                     <select
-                      value={hineAuditoryResponse}
-                      onChange={e => setHineAuditoryResponse(Number(e.target.value))}
+                      value={hineAuditoryResponse ?? ''}
+                      onChange={e => setHineAuditoryResponse(e.target.value === '' ? undefined : Number(e.target.value))}
                       className="w-full px-2.5 py-1.5 border border-slate-300 rounded-xl text-xs bg-slate-50"
                     >
+                      <option value="">-- Sin evaluar --</option>
                       <option value={3}>3 - Reacciona a estimulación de ambos lados</option>
                       <option value={2}>2 - Respuesta parcial o levemente retardada</option>
                       <option value={1}>1 - Reacción dudosa o asimétrica</option>
@@ -2765,10 +3308,11 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                   <div className="sm:col-span-2">
                     <label className="font-semibold text-slate-700 block mb-1">Chupa / tragado (succión y deglución)</label>
                     <select
-                      value={hineSuckSwallow}
-                      onChange={e => setHineSuckSwallow(Number(e.target.value))}
+                      value={hineSuckSwallow ?? ''}
+                      onChange={e => setHineSuckSwallow(e.target.value === '' ? undefined : Number(e.target.value))}
                       className="w-full px-2.5 py-1.5 border border-slate-300 rounded-xl text-xs bg-slate-50"
                     >
+                      <option value="">-- Sin evaluar --</option>
                       <option value={3}>3 - Buen chupete y deglución (coordinado)</option>
                       <option value={2}>2 - Dificultad leve / fatiga alimentaria ocasional</option>
                       <option value={1}>1 - Mal chupete y/o tragar, tos, babeo excesivo</option>
@@ -2778,26 +3322,27 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                 </div>
               </div>
 
-              {/* 2. EVALUACIÓN DE LA POSTURA (Máx 18) */}
+              {/* 2. EVALUACIÓN DE LA POSTURA (6 ítems oficiales, Máx 18) */}
               <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-3 shadow-xs">
                 <div className="flex items-center justify-between border-b border-slate-200 pb-2">
                   <h4 className="font-bold text-xs uppercase tracking-wider text-slate-900 flex items-center gap-2">
                     <span className="w-5 h-5 rounded-full bg-sky-600 text-white flex items-center justify-center text-[11px] font-black">2</span>
-                    <span>2. Postura (Brazos y manos por separado, Piernas y Pies) (Máx. 18 puntos)</span>
+                    <span>2. Postura (Cabeza, Tronco, Brazos, Manos, Piernas y Pies · 6 ítems, Máx. 18 puntos)</span>
                   </h4>
                   <span className="font-mono font-bold text-xs text-sky-700 bg-sky-50 px-2.5 py-0.5 rounded-lg border border-sky-200">
-                    Subtotal: {hinePostureSubtotal} / 18
+                    Subtotal: {hineLiveSummary.sections.posture.displayFraction}
                   </span>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                   <div>
                     <label className="font-semibold text-slate-700 block mb-1">Cabeza en sentado</label>
                     <select
-                      value={hineHeadPosture}
-                      onChange={e => setHineHeadPosture(Number(e.target.value))}
+                      value={hineHeadPosture ?? ''}
+                      onChange={e => setHineHeadPosture(e.target.value === '' ? undefined : Number(e.target.value))}
                       className="w-full px-2.5 py-1.5 border border-slate-300 rounded-xl text-xs bg-slate-50"
                     >
+                      <option value="">-- Sin evaluar --</option>
                       <option value={3}>3 - Recta; en la línea media</option>
                       <option value={2}>2 - Intermedio</option>
                       <option value={1}>1 - Ligera desviación a un lado/atrás/adelante</option>
@@ -2808,10 +3353,11 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                   <div>
                     <label className="font-semibold text-slate-700 block mb-1">Tronco en sentado</label>
                     <select
-                      value={hineTrunkPosture}
-                      onChange={e => setHineTrunkPosture(Number(e.target.value))}
+                      value={hineTrunkPosture ?? ''}
+                      onChange={e => setHineTrunkPosture(e.target.value === '' ? undefined : Number(e.target.value))}
                       className="w-full px-2.5 py-1.5 border border-slate-300 rounded-xl text-xs bg-slate-50"
                     >
+                      <option value="">-- Sin evaluar --</option>
                       <option value={3}>3 - Recto y estable</option>
                       <option value={2}>2 - Intermedio</option>
                       <option value={1}>1 - Ligeramente curvado / doblado</option>
@@ -2820,12 +3366,13 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                   </div>
 
                   <div>
-                    <label className="font-semibold text-slate-700 block mb-1">Brazos en reposo (separado de manos)</label>
+                    <label className="font-semibold text-slate-700 block mb-1">Brazos en reposo</label>
                     <select
-                      value={hineArmPosture}
-                      onChange={e => setHineArmPosture(Number(e.target.value))}
+                      value={hineArmPosture ?? ''}
+                      onChange={e => setHineArmPosture(e.target.value === '' ? undefined : Number(e.target.value))}
                       className="w-full px-2.5 py-1.5 border border-slate-300 rounded-xl text-xs bg-slate-50"
                     >
+                      <option value="">-- Sin evaluar --</option>
                       <option value={3}>3 - Posición neutral central o recto leve flexionado</option>
                       <option value={2}>2 - Intermedio</option>
                       <option value={1}>1 - Ligera rotación interna o externa / distonía leve</option>
@@ -2834,12 +3381,13 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                   </div>
 
                   <div>
-                    <label className="font-semibold text-slate-700 block mb-1">Manos (separado de brazos)</label>
+                    <label className="font-semibold text-slate-700 block mb-1">Manos</label>
                     <select
-                      value={hineHandsPosture}
-                      onChange={e => setHineHandsPosture(Number(e.target.value))}
+                      value={hineHandsPosture ?? ''}
+                      onChange={e => setHineHandsPosture(e.target.value === '' ? undefined : Number(e.target.value))}
                       className="w-full px-2.5 py-1.5 border border-slate-300 rounded-xl text-xs bg-slate-50"
                     >
+                      <option value="">-- Sin evaluar --</option>
                       <option value={3}>3 - Manos abiertas libres</option>
                       <option value={2}>2 - Intermedio</option>
                       <option value={1}>1 - Intermitente pulgar aducido o empuñado</option>
@@ -2848,40 +3396,28 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                   </div>
 
                   <div>
-                    <label className="font-semibold text-slate-700 block mb-1">Piernas en sentado</label>
+                    <label className="font-semibold text-slate-700 block mb-1">Piernas (en sedente y supino)</label>
                     <select
-                      value={hineLegPosture}
-                      onChange={e => setHineLegPosture(Number(e.target.value))}
+                      value={hineLegPosture ?? ''}
+                      onChange={e => setHineLegPosture(e.target.value === '' ? undefined : Number(e.target.value))}
                       className="w-full px-2.5 py-1.5 border border-slate-300 rounded-xl text-xs bg-slate-50"
                     >
-                      <option value={3}>3 - Espalda recta y piernas rectas/semiflexionadas</option>
-                      <option value={2}>2 - Intermedio</option>
-                      <option value={1}>1 - Espalda recta con rodillas flexionadas 15-20°</option>
-                      <option value={0}>0 - Incapaz de sentarse erguido sin flexión marcada</option>
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="font-semibold text-slate-700 block mb-1">Piernas en supino y pie</label>
-                    <select
-                      value={hineLegsSupineProne}
-                      onChange={e => setHineLegsSupineProne(Number(e.target.value))}
-                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-xl text-xs bg-slate-50"
-                    >
-                      <option value={3}>3 - Posición neutra recta o ligeramente flexionadas</option>
-                      <option value={2}>2 - Ligera rotación interna o externa</option>
-                      <option value={1}>1 - Rotación en caderas</option>
+                      <option value="">-- Sin evaluar --</option>
+                      <option value={3}>3 - Neutras o ligeramente flexionadas</option>
+                      <option value={2}>2 - Leve asimetría o ligera rotación</option>
+                      <option value={1}>1 - Rotación interna/externa o flexión parcial (15-20°)</option>
                       <option value={0}>0 - Marcada rotación, flexión fija o contractura</option>
                     </select>
                   </div>
 
-                  <div className="sm:col-span-2">
+                  <div>
                     <label className="font-semibold text-slate-700 block mb-1">Pies en supino y bipedestación</label>
                     <select
-                      value={hineFeetPosture}
-                      onChange={e => setHineFeetPosture(Number(e.target.value))}
+                      value={hineFeetPosture ?? ''}
+                      onChange={e => setHineFeetPosture(e.target.value === '' ? undefined : Number(e.target.value))}
                       className="w-full px-2.5 py-1.5 border border-slate-300 rounded-xl text-xs bg-slate-50"
                     >
+                      <option value="">-- Sin evaluar --</option>
                       <option value={3}>3 - Central en neutro, dedos rectos (flex/ext)</option>
                       <option value={2}>2 - Intermedio</option>
                       <option value={1}>1 - Leve rotación o tendencia intermitente puntillas</option>
@@ -2891,15 +3427,15 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                 </div>
               </div>
 
-              {/* 3. EVALUACIÓN DE LOS MOVIMIENTOS (Máx 6) */}
+              {/* 3. EVALUACIÓN DE LOS MOVIMIENTOS (2 ítems, Máx 6) */}
               <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-3 shadow-xs">
                 <div className="flex items-center justify-between border-b border-slate-200 pb-2">
                   <h4 className="font-bold text-xs uppercase tracking-wider text-slate-900 flex items-center gap-2">
                     <span className="w-5 h-5 rounded-full bg-sky-600 text-white flex items-center justify-center text-[11px] font-black">3</span>
-                    <span>3. Evaluación de los Movimientos Espontáneos (Máx. 6 puntos)</span>
+                    <span>3. Evaluación de los Movimientos Espontáneos (2 ítems · Máx. 6 puntos)</span>
                   </h4>
                   <span className="font-mono font-bold text-xs text-sky-700 bg-sky-50 px-2.5 py-0.5 rounded-lg border border-sky-200">
-                    Subtotal: {hineMovementsSubtotal} / 6
+                    Subtotal: {hineLiveSummary.sections.movements.displayFraction}
                   </span>
                 </div>
 
@@ -2907,10 +3443,11 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                   <div>
                     <label className="font-semibold text-slate-700 block mb-1">Cantidad de movimiento (vigilar en supino)</label>
                     <select
-                      value={hineMovementsQuantity}
-                      onChange={e => setHineMovementsQuantity(Number(e.target.value))}
+                      value={hineMovementsQuantity ?? ''}
+                      onChange={e => setHineMovementsQuantity(e.target.value === '' ? undefined : Number(e.target.value))}
                       className="w-full px-2.5 py-1.5 border border-slate-300 rounded-xl text-xs bg-slate-50"
                     >
+                      <option value="">-- Sin evaluar --</option>
                       <option value={3}>3 - Normal (activo, variado y continuo)</option>
                       <option value={2}>2 - Intermedio</option>
                       <option value={1}>1 - Excesivo o marcadamente lento</option>
@@ -2921,10 +3458,11 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                   <div>
                     <label className="font-semibold text-slate-700 block mb-1">Calidad del movimiento espontáneo voluntario</label>
                     <select
-                      value={hineMovementsQuality}
-                      onChange={e => setHineMovementsQuality(Number(e.target.value))}
+                      value={hineMovementsQuality ?? ''}
+                      onChange={e => setHineMovementsQuality(e.target.value === '' ? undefined : Number(e.target.value))}
                       className="w-full px-2.5 py-1.5 border border-slate-300 rounded-xl text-xs bg-slate-50"
                     >
+                      <option value="">-- Sin evaluar --</option>
                       <option value={3}>3 - Libre, alternándose, suave y liso</option>
                       <option value={2}>2 - Intermedio</option>
                       <option value={1}>1 - Temblores leves o sobresaltos</option>
@@ -2934,15 +3472,15 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                 </div>
               </div>
 
-              {/* 4. EVALUACIÓN DEL TONO MUSCULAR (Máx 24) */}
+              {/* 4. EVALUACIÓN DEL TONO MUSCULAR (8 ítems, Máx 24) */}
               <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-3 shadow-xs">
                 <div className="flex items-center justify-between border-b border-slate-200 pb-2">
                   <h4 className="font-bold text-xs uppercase tracking-wider text-slate-900 flex items-center gap-2">
                     <span className="w-5 h-5 rounded-full bg-sky-600 text-white flex items-center justify-center text-[11px] font-black">4</span>
-                    <span>4. Evaluación del Tono Muscular (Máx. 24 puntos)</span>
+                    <span>4. Evaluación del Tono Muscular (8 ítems · Máx. 24 puntos)</span>
                   </h4>
                   <span className="font-mono font-bold text-xs text-sky-700 bg-sky-50 px-2.5 py-0.5 rounded-lg border border-sky-200">
-                    Subtotal: {hineToneSubtotal} / 24
+                    Subtotal: {hineLiveSummary.sections.tone.displayFraction}
                   </span>
                 </div>
 
@@ -2950,10 +3488,11 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                   <div>
                     <label className="font-semibold text-slate-700 block mb-1">Signo del chal (bufanda)</label>
                     <select
-                      value={hineScarfSign}
-                      onChange={e => setHineScarfSign(Number(e.target.value))}
+                      value={hineScarfSign ?? ''}
+                      onChange={e => setHineScarfSign(e.target.value === '' ? undefined : Number(e.target.value))}
                       className="w-full px-2.5 py-1.5 border border-slate-300 rounded-xl text-xs bg-slate-50"
                     >
+                      <option value="">-- Sin evaluar --</option>
                       <option value={3}>3 - Rango normal (codo entre línea media y pezón opuesto)</option>
                       <option value={2}>2 - Intermedio</option>
                       <option value={1}>1 - Resistencia difícil / pasa levemente</option>
@@ -2964,10 +3503,11 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                   <div>
                     <label className="font-semibold text-slate-700 block mb-1">Movimiento de hombro pasivo (elevación)</label>
                     <select
-                      value={hinePassiveShoulderElevation}
-                      onChange={e => setHinePassiveShoulderElevation(Number(e.target.value))}
+                      value={hinePassiveShoulderElevation ?? ''}
+                      onChange={e => setHinePassiveShoulderElevation(e.target.value === '' ? undefined : Number(e.target.value))}
                       className="w-full px-2.5 py-1.5 border border-slate-300 rounded-xl text-xs bg-slate-50"
                     >
+                      <option value="">-- Sin evaluar --</option>
                       <option value={3}>3 - Resistencia superable normal al elevar</option>
                       <option value={2}>2 - Resistencia difícil de superar</option>
                       <option value={1}>1 - Sin resistencia (hiperlaxitud)</option>
@@ -2978,10 +3518,11 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                   <div>
                     <label className="font-semibold text-slate-700 block mb-1">Pronación / Supinación antebrazo</label>
                     <select
-                      value={hinePronationSupination}
-                      onChange={e => setHinePronationSupination(Number(e.target.value))}
+                      value={hinePronationSupination ?? ''}
+                      onChange={e => setHinePronationSupination(e.target.value === '' ? undefined : Number(e.target.value))}
                       className="w-full px-2.5 py-1.5 border border-slate-300 rounded-xl text-xs bg-slate-50"
                     >
+                      <option value="">-- Sin evaluar --</option>
                       <option value={3}>3 - Pronación y supinación completas sin resistencia</option>
                       <option value={2}>2 - Intermedio</option>
                       <option value={1}>1 - Resistencia a la pronación/supinación pero superable</option>
@@ -2992,10 +3533,11 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                   <div>
                     <label className="font-semibold text-slate-700 block mb-1">Aductores de cadera (abducción)</label>
                     <select
-                      value={hineAdductorsAngle}
-                      onChange={e => setHineAdductorsAngle(Number(e.target.value))}
+                      value={hineAdductorsAngle ?? ''}
+                      onChange={e => setHineAdductorsAngle(e.target.value === '' ? undefined : Number(e.target.value))}
                       className="w-full px-2.5 py-1.5 border border-slate-300 rounded-xl text-xs bg-slate-50"
                     >
+                      <option value="">-- Sin evaluar --</option>
                       <option value={3}>3 - Rango normal 150° - 80°</option>
                       <option value={2}>2 - 150° - 160°</option>
                       <option value={1}>1 - &gt; 170° (marcada hipotonía)</option>
@@ -3006,10 +3548,11 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                   <div>
                     <label className="font-semibold text-slate-700 block mb-1">Ángulo poplíteo</label>
                     <select
-                      value={hinePoplitealAngle}
-                      onChange={e => setHinePoplitealAngle(Number(e.target.value))}
+                      value={hinePoplitealAngle ?? ''}
+                      onChange={e => setHinePoplitealAngle(e.target.value === '' ? undefined : Number(e.target.value))}
                       className="w-full px-2.5 py-1.5 border border-slate-300 rounded-xl text-xs bg-slate-50"
                     >
+                      <option value="">-- Sin evaluar --</option>
                       <option value={3}>3 - Rango normal 150° - 100°</option>
                       <option value={2}>2 - 150° - 160°</option>
                       <option value={1}>1 - ~90° o &gt; 170°</option>
@@ -3020,10 +3563,11 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                   <div>
                     <label className="font-semibold text-slate-700 block mb-1">Dorsiflexión de tobillo</label>
                     <select
-                      value={hineAnkleDorsiflexionAngle}
-                      onChange={e => setHineAnkleDorsiflexionAngle(Number(e.target.value))}
+                      value={hineAnkleDorsiflexionAngle ?? ''}
+                      onChange={e => setHineAnkleDorsiflexionAngle(e.target.value === '' ? undefined : Number(e.target.value))}
                       className="w-full px-2.5 py-1.5 border border-slate-300 rounded-xl text-xs bg-slate-50"
                     >
+                      <option value="">-- Sin evaluar --</option>
                       <option value={3}>3 - Rango normal 30° - 85°</option>
                       <option value={2}>2 - 20° - 30°</option>
                       <option value={1}>1 - &lt; 20° o 90°</option>
@@ -3034,10 +3578,11 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                   <div>
                     <label className="font-semibold text-slate-700 block mb-1">Tracción al sedente (pull to sit)</label>
                     <select
-                      value={hinePullToSit}
-                      onChange={e => setHinePullToSit(Number(e.target.value))}
+                      value={hinePullToSit ?? ''}
+                      onChange={e => setHinePullToSit(e.target.value === '' ? undefined : Number(e.target.value))}
                       className="w-full px-2.5 py-1.5 border border-slate-300 rounded-xl text-xs bg-slate-50"
                     >
+                      <option value="">-- Sin evaluar --</option>
                       <option value={3}>3 - Cabeza se mantiene alineada y acompaña activa</option>
                       <option value={2}>2 - Intermedio / retraso leve</option>
                       <option value={1}>1 - Retraso marcado con caída posterior</option>
@@ -3048,10 +3593,11 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                   <div>
                     <label className="font-semibold text-slate-700 block mb-1">Suspensión ventral</label>
                     <select
-                      value={hineVentralSuspension}
-                      onChange={e => setHineVentralSuspension(Number(e.target.value))}
+                      value={hineVentralSuspension ?? ''}
+                      onChange={e => setHineVentralSuspension(e.target.value === '' ? undefined : Number(e.target.value))}
                       className="w-full px-2.5 py-1.5 border border-slate-300 rounded-xl text-xs bg-slate-50"
                     >
+                      <option value="">-- Sin evaluar --</option>
                       <option value={3}>3 - Cabeza y tronco horizontales, miembros flexionados</option>
                       <option value={2}>2 - Intermedio</option>
                       <option value={1}>1 - Caída en U moderada</option>
@@ -3061,15 +3607,15 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                 </div>
               </div>
 
-              {/* 5. REFLEJOS Y REACCIONES (Máx 15) */}
+              {/* 5. REFLEJOS Y REACCIONES (5 ítems, Máx 15) */}
               <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-3 shadow-xs">
                 <div className="flex items-center justify-between border-b border-slate-200 pb-2">
                   <h4 className="font-bold text-xs uppercase tracking-wider text-slate-900 flex items-center gap-2">
                     <span className="w-5 h-5 rounded-full bg-sky-600 text-white flex items-center justify-center text-[11px] font-black">5</span>
-                    <span>5. Reflejos y Reacciones (Protección, Suspensión, Inclinación, Paracaídas, ROT) (Máx. 15 puntos)</span>
+                    <span>5. Reflejos y Reacciones (Protección, Suspensión, Inclinación, Paracaídas, ROT) (5 ítems · Máx. 15 puntos)</span>
                   </h4>
                   <span className="font-mono font-bold text-xs text-sky-700 bg-sky-50 px-2.5 py-0.5 rounded-lg border border-sky-200">
-                    Subtotal: {hineReflexesSubtotal} / 15
+                    Subtotal: {hineLiveSummary.sections.reflexesAndReactions.displayFraction}
                   </span>
                 </div>
 
@@ -3077,10 +3623,11 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                   <div>
                     <label className="font-semibold text-slate-700 block mb-1">Protección de brazos (tracción unilateral)</label>
                     <select
-                      value={hineArmProtectionReaction}
-                      onChange={e => setHineArmProtectionReaction(Number(e.target.value))}
+                      value={hineArmProtectionReaction ?? ''}
+                      onChange={e => setHineArmProtectionReaction(e.target.value === '' ? undefined : Number(e.target.value))}
                       className="w-full px-2.5 py-1.5 border border-slate-300 rounded-xl text-xs bg-slate-50"
                     >
+                      <option value="">-- Sin evaluar --</option>
                       <option value={3}>3 - Brazo y mano contrarios se extienden</option>
                       <option value={2}>2 - Intermedio</option>
                       <option value={1}>1 - Brazo semi-flexionado</option>
@@ -3091,10 +3638,11 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                   <div>
                     <label className="font-semibold text-slate-700 block mb-1">Suspensión vertical (pataleo activo)</label>
                     <select
-                      value={hineVerticalSuspension}
-                      onChange={e => setHineVerticalSuspension(Number(e.target.value))}
+                      value={hineVerticalSuspension ?? ''}
+                      onChange={e => setHineVerticalSuspension(e.target.value === '' ? undefined : Number(e.target.value))}
                       className="w-full px-2.5 py-1.5 border border-slate-300 rounded-xl text-xs bg-slate-50"
                     >
+                      <option value="">-- Sin evaluar --</option>
                       <option value={3}>3 - Patea simétricamente</option>
                       <option value={2}>2 - Intermedio</option>
                       <option value={1}>1 - Patea más una pierna o pataleo pobre</option>
@@ -3105,10 +3653,11 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                   <div>
                     <label className="font-semibold text-slate-700 block mb-1">Inclinación lateral (enderezamiento)</label>
                     <select
-                      value={hineLateralTilting}
-                      onChange={e => setHineLateralTilting(Number(e.target.value))}
+                      value={hineLateralTilting ?? ''}
+                      onChange={e => setHineLateralTilting(e.target.value === '' ? undefined : Number(e.target.value))}
                       className="w-full px-2.5 py-1.5 border border-slate-300 rounded-xl text-xs bg-slate-50"
                     >
+                      <option value="">-- Sin evaluar --</option>
                       <option value={3}>3 - Curvatura compensatoria simétrica de columna y cabeza</option>
                       <option value={2}>2 - Intermedio</option>
                       <option value={1}>1 - Respuesta pobre o asimétrica</option>
@@ -3119,10 +3668,11 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                   <div>
                     <label className="font-semibold text-slate-700 block mb-1">Paracaídas hacia delante (&gt; 6 meses)</label>
                     <select
-                      value={hineForwardParachute}
-                      onChange={e => setHineForwardParachute(Number(e.target.value))}
+                      value={hineForwardParachute ?? ''}
+                      onChange={e => setHineForwardParachute(e.target.value === '' ? undefined : Number(e.target.value))}
                       className="w-full px-2.5 py-1.5 border border-slate-300 rounded-xl text-xs bg-slate-50"
                     >
+                      <option value="">-- Sin evaluar --</option>
                       <option value={3}>3 - Extensión simétrica de brazos y manos abiertas</option>
                       <option value={2}>2 - Intermedio</option>
                       <option value={1}>1 - Extensión incompleta o asimétrica</option>
@@ -3133,10 +3683,11 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                   <div className="sm:col-span-2">
                     <label className="font-semibold text-slate-700 block mb-1">Reflejos osteotendinosos (bíceps, rodilla, tobillo)</label>
                     <select
-                      value={hineTendonReflexes}
-                      onChange={e => setHineTendonReflexes(Number(e.target.value))}
+                      value={hineTendonReflexes ?? ''}
+                      onChange={e => setHineTendonReflexes(e.target.value === '' ? undefined : Number(e.target.value))}
                       className="w-full px-2.5 py-1.5 border border-slate-300 rounded-xl text-xs bg-slate-50"
                     >
+                      <option value="">-- Sin evaluar --</option>
                       <option value={3}>3 - Fácil de evocar (normal ++/++++)</option>
                       <option value={2}>2 - Levemente acelerado</option>
                       <option value={1}>1 - Vigoroso / hiperreflexia (+++)</option>
@@ -3164,6 +3715,7 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                       onChange={e => setHineMotorHeadControl(e.target.value)}
                       className="w-full bg-white border border-slate-300 rounded-lg p-1.5 text-xs"
                     >
+                      <option value="">-- Sin registrar --</option>
                       <option value="Incapaz de mantener cabeza erguida (normal hasta 3m)">Incapaz (hasta 3m)</option>
                       <option value="Temblores de cabeza (normal hasta 4m)">Temblores (hasta 4m)</option>
                       <option value="Mantenido derecha todo el tiempo (desde 5m)">Mantenido derecha todo el tiempo (desde 5m)</option>
@@ -3177,6 +3729,7 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                       onChange={e => setHineMotorSitting(e.target.value)}
                       className="w-full bg-white border border-slate-300 rounded-lg p-1.5 text-xs"
                     >
+                      <option value="">-- Sin registrar --</option>
                       <option value="No puede sentarse">No puede sentarse</option>
                       <option value="Con soporte en caderas (4m)">Con soporte en caderas (4m)</option>
                       <option value="Props / apoyo anterior (6m)">Props / apoyo anterior (6m)</option>
@@ -3192,6 +3745,7 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                       onChange={e => setHineMotorVoluntaryGrasp(e.target.value)}
                       className="w-full bg-white border border-slate-300 rounded-lg p-1.5 text-xs"
                     >
+                      <option value="">-- Sin registrar --</option>
                       <option value="Sin agarre voluntario">Sin agarre voluntario</option>
                       <option value="Utiliza toda la mano">Utiliza toda la mano (palmar)</option>
                       <option value="Dedillo y pulgar agarre inmaduro">Dedillo y pulgar inmaduro</option>
@@ -3206,6 +3760,7 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                       onChange={e => setHineMotorSupineKicking(e.target.value)}
                       className="w-full bg-white border border-slate-300 rounded-lg p-1.5 text-xs"
                     >
+                      <option value="">-- Sin registrar --</option>
                       <option value="No patea">No patea</option>
                       <option value="Patea horizontalmente sin levantar">Patea horizontal sin levantar</option>
                       <option value="Hacia arriba vertical (3m)">Hacia arriba vertical (3m)</option>
@@ -3221,6 +3776,7 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                       onChange={e => setHineMotorRolling(e.target.value)}
                       className="w-full bg-white border border-slate-300 rounded-lg p-1.5 text-xs"
                     >
+                      <option value="">-- Sin registrar --</option>
                       <option value="Sin rodar">Sin rodar</option>
                       <option value="Rodando hacia un lado (4m)">Rodando hacia un lado (4m)</option>
                       <option value="De prono a supino (6m)">De prono a supino (6m)</option>
@@ -3235,6 +3791,7 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                       onChange={e => setHineMotorCrawling(e.target.value)}
                       className="w-full bg-white border border-slate-300 rounded-lg p-1.5 text-xs"
                     >
+                      <option value="">-- Sin registrar --</option>
                       <option value="No levanta cabeza en prono">No levanta cabeza</option>
                       <option value="Sobre codos (3m)">Sobre codos (3m)</option>
                       <option value="Brazos extendidos manos (4m)">Brazos extendidos manos (4m)</option>
@@ -3250,6 +3807,7 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                       onChange={e => setHineMotorStanding(e.target.value)}
                       className="w-full bg-white border border-slate-300 rounded-lg p-1.5 text-xs"
                     >
+                      <option value="">-- Sin registrar --</option>
                       <option value="No sostiene el peso">No sostiene el peso</option>
                       <option value="Sostiene el peso (4m)">Sostiene el peso (4m)</option>
                       <option value="Se mantiene con soporte (7m)">Se mantiene con soporte (7m)</option>
@@ -3264,6 +3822,7 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                       onChange={e => setHineMotorWalking(e.target.value)}
                       className="w-full bg-white border border-slate-300 rounded-lg p-1.5 text-xs"
                     >
+                      <option value="">-- Sin registrar --</option>
                       <option value="Rebotando (6m)">Rebotando (6m)</option>
                       <option value="Desplazamiento agarrándose marcha lateral (12m)">Marcha lateral con apoyo (12m)</option>
                       <option value="Caminando independientemente (15m)">Marcha independiente (15m)</option>
@@ -3286,13 +3845,16 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                   <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 space-y-1.5">
                     <div className="flex items-center justify-between">
                       <span className="font-bold text-slate-800">Estado Consciente</span>
-                      <span className="font-mono font-bold text-blue-600 bg-white px-2 py-0.5 rounded border border-slate-200">{hineBehaviorConscious}/6</span>
+                      <span className="font-mono font-bold text-blue-600 bg-white px-2 py-0.5 rounded border border-slate-200">
+                        {hineBehaviorConscious !== undefined ? `${hineBehaviorConscious}/6` : 'Sin evaluar'}
+                      </span>
                     </div>
                     <select
-                      value={hineBehaviorConscious}
-                      onChange={e => setHineBehaviorConscious(Number(e.target.value))}
+                      value={hineBehaviorConscious ?? ''}
+                      onChange={e => setHineBehaviorConscious(e.target.value === '' ? undefined : Number(e.target.value))}
                       className="w-full bg-white border border-slate-300 rounded-lg p-1.5 text-xs"
                     >
+                      <option value="">-- Sin evaluar --</option>
                       <option value={1}>1 - Inarrojable / insomne</option>
                       <option value={2}>2 - Somnoliento</option>
                       <option value={3}>3 - Duerme pero se despierta fácilmente</option>
@@ -3305,13 +3867,16 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                   <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 space-y-1.5">
                     <div className="flex items-center justify-between">
                       <span className="font-bold text-slate-800">Estado Emocional</span>
-                      <span className="font-mono font-bold text-blue-600 bg-white px-2 py-0.5 rounded border border-slate-200">{hineBehaviorEmotional}/6</span>
+                      <span className="font-mono font-bold text-blue-600 bg-white px-2 py-0.5 rounded border border-slate-200">
+                        {hineBehaviorEmotional !== undefined ? `${hineBehaviorEmotional}/6` : 'Sin evaluar'}
+                      </span>
                     </div>
                     <select
-                      value={hineBehaviorEmotional}
-                      onChange={e => setHineBehaviorEmotional(Number(e.target.value))}
+                      value={hineBehaviorEmotional ?? ''}
+                      onChange={e => setHineBehaviorEmotional(e.target.value === '' ? undefined : Number(e.target.value))}
                       className="w-full bg-white border border-slate-300 rounded-lg p-1.5 text-xs"
                     >
+                      <option value="">-- Sin evaluar --</option>
                       <option value={1}>1 - Irritable, no consolable</option>
                       <option value={2}>2 - Irritable, cuidador puede consolar</option>
                       <option value={3}>3 - Irritable cuando acercado</option>
@@ -3324,13 +3889,16 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                   <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 space-y-1.5">
                     <div className="flex items-center justify-between">
                       <span className="font-bold text-slate-800">Orientación Social</span>
-                      <span className="font-mono font-bold text-blue-600 bg-white px-2 py-0.5 rounded border border-slate-200">{hineBehaviorSocial}/6</span>
+                      <span className="font-mono font-bold text-blue-600 bg-white px-2 py-0.5 rounded border border-slate-200">
+                        {hineBehaviorSocial !== undefined ? `${hineBehaviorSocial}/6` : 'Sin evaluar'}
+                      </span>
                     </div>
                     <select
-                      value={hineBehaviorSocial}
-                      onChange={e => setHineBehaviorSocial(Number(e.target.value))}
+                      value={hineBehaviorSocial ?? ''}
+                      onChange={e => setHineBehaviorSocial(e.target.value === '' ? undefined : Number(e.target.value))}
                       className="w-full bg-white border border-slate-300 rounded-lg p-1.5 text-xs"
                     >
+                      <option value="">-- Sin evaluar --</option>
                       <option value={1}>1 - Evitando, retirado</option>
                       <option value={2}>2 - Dudoso / retraído</option>
                       <option value={3}>3 - Acepta acercamiento con pausa</option>
@@ -3371,17 +3939,21 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                     <span>Protocolo de Mediciones de Asimetrías Craneales</span>
                   </h3>
                   <p className="text-xs text-sky-800 mt-0.5">
-                    Cálculo automático de CVAI (Plagiocefalia) e Índice Cefálico (Braquicefalia).
+                    Cálculo en tiempo real de CVAI (Plagiocefalia) e Índice Cefálico = (BP / AP) × 100 (Braquicefalia / Dolicocefalia).
                   </p>
                 </div>
                 <div className="flex items-center gap-3 bg-white px-4 py-2 rounded-xl border border-sky-200 text-right">
                   <div>
                     <span className="text-[10px] text-slate-500 block">Diferencia |D1 - D2|</span>
-                    <strong className="text-base text-sky-900 font-mono">{cranialDifference} mm</strong>
+                    <strong className="text-base text-sky-900 font-mono">
+                      {cranialDifference !== null ? `${formatDecimalES(cranialDifference)} mm` : 'Sin evaluar'}
+                    </strong>
                   </div>
                   <div className="border-l border-slate-200 pl-3">
                     <span className="text-[10px] text-slate-500 block">CVAI</span>
-                    <strong className="text-base text-sky-900 font-mono">{cranialCvai}%</strong>
+                    <strong className="text-base text-sky-900 font-mono">
+                      {cranialCvai !== null ? `${formatDecimalES(cranialCvai)}%` : 'Sin evaluar'}
+                    </strong>
                   </div>
                 </div>
               </div>
@@ -3391,8 +3963,10 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                   <label className="font-bold text-slate-700 block mb-1">Diagonal 1 (D1) en mm</label>
                   <input
                     type="number"
-                    value={cranialD1Mm}
-                    onChange={e => setCranialD1Mm(Number(e.target.value))}
+                    step="0.1"
+                    value={cranialD1Mm ?? ''}
+                    onChange={e => setCranialD1Mm(e.target.value === '' ? undefined : Number(e.target.value))}
+                    placeholder="Ej: 138"
                     className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs font-mono font-bold"
                   />
                 </div>
@@ -3401,8 +3975,10 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                   <label className="font-bold text-slate-700 block mb-1">Diagonal 2 (D2) en mm</label>
                   <input
                     type="number"
-                    value={cranialD2Mm}
-                    onChange={e => setCranialD2Mm(Number(e.target.value))}
+                    step="0.1"
+                    value={cranialD2Mm ?? ''}
+                    onChange={e => setCranialD2Mm(e.target.value === '' ? undefined : Number(e.target.value))}
+                    placeholder="Ej: 134"
                     className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs font-mono font-bold"
                   />
                 </div>
@@ -3411,8 +3987,10 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                   <label className="font-bold text-slate-700 block mb-1">Diámetro Anteroposterior (AP) mm</label>
                   <input
                     type="number"
-                    value={cranialApMm}
-                    onChange={e => setCranialApMm(Number(e.target.value))}
+                    step="0.1"
+                    value={cranialApMm ?? ''}
+                    onChange={e => setCranialApMm(e.target.value === '' ? undefined : Number(e.target.value))}
+                    placeholder="Ej: 140"
                     className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs font-mono font-bold"
                   />
                 </div>
@@ -3421,8 +3999,10 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                   <label className="font-bold text-slate-700 block mb-1">Diámetro Biparietal (BP) mm</label>
                   <input
                     type="number"
-                    value={cranialBpMm}
-                    onChange={e => setCranialBpMm(Number(e.target.value))}
+                    step="0.1"
+                    value={cranialBpMm ?? ''}
+                    onChange={e => setCranialBpMm(e.target.value === '' ? undefined : Number(e.target.value))}
+                    placeholder="Ej: 112"
                     className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs font-mono font-bold"
                   />
                 </div>
@@ -3432,33 +4012,41 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                   <input
                     type="number"
                     step="0.1"
-                    value={headCircumferenceCm}
-                    onChange={e => setHeadCircumferenceCm(Number(e.target.value))}
+                    value={headCircumferenceCm ?? ''}
+                    onChange={e => setHeadCircumferenceCm(e.target.value === '' ? undefined : Number(e.target.value))}
+                    placeholder="Ej: 41.5"
                     className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs font-mono font-bold"
                   />
                 </div>
 
                 <div>
                   <label className="font-bold text-slate-700 block mb-1">Severidad Plagiocefalia</label>
-                  <div className="px-3 py-2 bg-slate-100 rounded-xl font-bold text-slate-800">
+                  <div className="px-3 py-2 bg-slate-100 rounded-xl font-bold text-slate-800 border border-slate-200">
                     {plagiocephalySeverity}
                   </div>
                 </div>
 
-                <div>
-                  <label className="font-bold text-slate-700 block mb-1">Índice Cefálico / Braquicefalia</label>
-                  <div className="px-3 py-2 bg-slate-100 rounded-xl font-bold text-slate-800">
-                    {cephalicIndex}% — {brachycephalyClassification}
+                <div className="sm:col-span-2">
+                  <label className="font-bold text-slate-700 block mb-1">Índice Cefálico / Braquicefalia / Dolicocefalia</label>
+                  <div className={`px-3 py-2 rounded-xl font-bold border ${brachycephalyClassification.badgeClass}`}>
+                    <span>
+                      {cephalicIndex !== null
+                        ? `${formatDecimalES(cephalicIndex)}% — ${brachycephalyClassification.label}`
+                        : 'Sin evaluar (ingresa AP y BP en mm)'}
+                    </span>
+                    <span className="block text-[10px] font-normal mt-0.5 opacity-90">
+                      {brachycephalyClassification.description}
+                    </span>
                   </div>
                 </div>
 
-                <div>
+                <div className="sm:col-span-2 lg:col-span-4">
                   <label className="font-bold text-slate-700 block mb-1">Indicación de Tratamiento</label>
                   <input
                     type="text"
                     value={cranialTreatmentIndication}
                     onChange={e => setCranialTreatmentIndication(e.target.value)}
-                    placeholder="Pauta de reposicionamiento y kine"
+                    placeholder="Pauta de reposicionamiento activo, tummy time y seguimiento kinesiológico..."
                     className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs"
                   />
                 </div>
@@ -4717,57 +5305,121 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                 </div>
               </div>
 
+              {/* Evaluaciones SPM oficiales guardadas en Firebase para este usuario */}
+              <div className="bg-white border border-purple-200 rounded-2xl p-4 space-y-2 shadow-2xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="text-xs font-black uppercase tracking-wider text-purple-900">
+                    Evaluaciones SPM Guardadas (Firestore)
+                  </h4>
+                  <span className="text-[11px] font-semibold text-slate-500">
+                    {patientSpmRecords.length > 0
+                      ? `${patientSpmRecords.length} evaluación(es) registrada(s)`
+                      : 'Sin evaluaciones SPM guardadas aún'}
+                  </span>
+                </div>
+                {patientSpmRecords.length > 0 && (
+                  <div className="flex flex-wrap gap-2">
+                    {patientSpmRecords.map(rec => (
+                      <div
+                        key={rec.id}
+                        className="px-3 py-1.5 bg-purple-50 border border-purple-200 rounded-xl text-[11px] text-purple-950"
+                      >
+                        <strong>{rec.formTitle}</strong> ({rec.formContext}) · {formatDateDMY(rec.evaluationDate)}
+                        {rec.scales?.st && typeof rec.scales.st.tScore === 'number' && (
+                          <span className="ml-1.5 font-mono font-bold text-purple-700">
+                            · ST: {rec.scales.st.tScore}T ({rec.scales.st.range})
+                          </span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               {/* 8 Dimensiones Sensoriales con Semáforo y Puntuación T */}
               <div className="space-y-3">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <h4 className="text-xs font-black uppercase tracking-wider text-slate-700">
-                    Dimensiones y Puntajes Estándar (T-Score):
+                    Dimensiones y Puntajes Estándar (T-Score 40–80):
                   </h4>
                   <span className="text-[11px] text-slate-500">
-                    Típico: 40-59 · Algunos Problemas: 60-69 · Disfunción Definida: 70-80
+                    Típico: 40–59T · Dificultades Moderadas: 60–69T · Disfunción Severa: ≥70T
                   </span>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                   {[
-                    { label: 'Participación Social (SOC)', val: spmSocial, setter: setSpmSocial },
-                    { label: 'Visión (VIS)', val: spmVision, setter: setSpmVision },
-                    { label: 'Audición (HEA)', val: spmHearing, setter: setSpmHearing },
-                    { label: 'Tacto (TOU)', val: spmTouch, setter: setSpmTouch },
-                    { label: 'Gusto y Olfato (TS)', val: spmTasteSmell, setter: setSpmTasteSmell },
-                    { label: 'Conciencia Corporal (BOD)', val: spmBodyAwareness, setter: setSpmBodyAwareness },
-                    { label: 'Equilibrio y Mov. (BAL)', val: spmBalanceMotion, setter: setSpmBalanceMotion },
-                    { label: 'Planificación e Ideas (PLA)', val: spmPlanningIdeas, setter: setSpmPlanningIdeas }
+                    { key: 'SOC' as const, label: 'Participación Social (SOC)', val: spmSocial, setter: setSpmSocial },
+                    { key: 'VIS' as const, label: 'Visión (VIS)', val: spmVision, setter: setSpmVision },
+                    { key: 'HEA' as const, label: 'Audición (HEA)', val: spmHearing, setter: setSpmHearing },
+                    { key: 'TOU' as const, label: 'Tacto (TOU)', val: spmTouch, setter: setSpmTouch },
+                    { key: 'TS' as const, label: 'Gusto y Olfato (TS)', val: spmTasteSmell, setter: setSpmTasteSmell },
+                    { key: 'BOD' as const, label: 'Conciencia Corporal (BOD)', val: spmBodyAwareness, setter: setSpmBodyAwareness },
+                    { key: 'BAL' as const, label: 'Equilibrio y Mov. (BAL)', val: spmBalanceMotion, setter: setSpmBalanceMotion },
+                    { key: 'PLA' as const, label: 'Planificación e Ideas (PLA)', val: spmPlanningIdeas, setter: setSpmPlanningIdeas }
                   ].map((scaleItem, idx) => {
-                    const rangeLabel = getSpmRange(scaleItem.val);
-                    const isSevere = scaleItem.val >= 21;
-                    const isModerate = scaleItem.val >= 16 && scaleItem.val <= 20;
+                    const isAssigned = scaleItem.val !== undefined && !Number.isNaN(scaleItem.val) && scaleItem.val > 0;
+                    const isLegacyRaw = isAssigned && scaleItem.val! < 40;
+                    const resolvedScale = spmDisplayResolved.scales[scaleItem.key];
+                    const effectiveT = isAssigned
+                      ? (isLegacyRaw ? resolvedScale?.tScore ?? null : scaleItem.val!)
+                      : null;
+                    const rangeLabel = getSpmRange(scaleItem.val, scaleItem.key);
+                    const isSevere = effectiveT !== null && effectiveT >= 70;
+                    const isModerate = effectiveT !== null && effectiveT >= 60 && effectiveT < 70;
 
                     return (
                       <div key={idx} className="p-3.5 bg-slate-50 border border-slate-200 rounded-2xl space-y-2 shadow-2xs">
-                        <div className="flex items-center justify-between">
+                        <div className="flex items-center justify-between gap-1">
                           <span className="font-bold text-xs text-slate-800 truncate" title={scaleItem.label}>
                             {scaleItem.label}
                           </span>
-                          <span className="font-mono font-black text-xs text-blue-700 bg-white px-2 py-0.5 rounded-lg border border-slate-200">
-                            {scaleItem.val} pts
-                          </span>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <span className={`font-mono font-black text-xs px-2 py-0.5 rounded-lg border ${
+                              isAssigned
+                                ? 'text-blue-700 bg-white border-slate-200'
+                                : 'text-slate-500 bg-slate-100 border-slate-200'
+                            }`}>
+                              {!isAssigned
+                                ? 'Sin evaluar'
+                                : isLegacyRaw
+                                ? (effectiveT !== null ? `${effectiveT} T` : `Bruto ${scaleItem.val}`)
+                                : `${scaleItem.val} T`}
+                            </span>
+                            {isAssigned && (
+                              <button
+                                type="button"
+                                onClick={() => scaleItem.setter(undefined)}
+                                title="Limpiar escala (dejar Sin evaluar)"
+                                className="text-[10px] font-bold text-slate-400 hover:text-rose-600 px-1 cursor-pointer"
+                              >
+                                ×
+                              </button>
+                            )}
+                          </div>
                         </div>
                         <input
                           type="range"
-                          min={10}
-                          max={35}
-                          value={scaleItem.val}
+                          min={40}
+                          max={80}
+                          value={effectiveT ?? 50}
                           onChange={e => scaleItem.setter(Number(e.target.value))}
-                          className="w-full accent-blue-600 cursor-pointer"
+                          className={`w-full accent-blue-600 cursor-pointer ${!isAssigned ? 'opacity-60' : ''}`}
                         />
-                        <div className="flex items-center justify-between text-[10px]">
+                        {isLegacyRaw && (
+                          <p className="text-[10px] text-slate-500">
+                            Registro bruto previo: {scaleItem.val} (conservado sin alterar). Mueve el control para fijar T 40–80.
+                          </p>
+                        )}
+                        <div className="flex items-center justify-between text-[10px] gap-1">
                           <span className="text-slate-400">Rango:</span>
-                          <span className={`font-bold px-2 py-0.5 rounded-md ${
-                            isSevere 
-                              ? 'bg-rose-100 text-rose-800' 
-                              : isModerate 
-                              ? 'bg-amber-100 text-amber-800' 
+                          <span className={`font-bold px-2 py-0.5 rounded-md text-right ${
+                            !isAssigned
+                              ? 'bg-slate-200 text-slate-600'
+                              : isSevere
+                              ? 'bg-rose-100 text-rose-800'
+                              : isModerate
+                              ? 'bg-amber-100 text-amber-800'
                               : 'bg-emerald-100 text-emerald-800'
                           }`}>
                             {rangeLabel}
@@ -4779,26 +5431,33 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                 </div>
               </div>
 
-              {/* Resumen Total TOT */}
+              {/* Resumen Total Sistemas Sensoriales (ST) */}
               <div className="p-4 bg-slate-900 text-white rounded-2xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-md">
                 <div className="space-y-0.5">
                   <span className="text-[10px] font-bold text-sky-300 uppercase tracking-wider block">
-                    Puntuación Compuesta
+                    Total Sistemas Sensoriales (ST · Escala T Estándar 40–80)
                   </span>
                   <div className="text-sm font-extrabold text-white">
-                    Total Sistemas Sensoriales (TOT): <span className="font-mono text-sky-300 text-base">{spmTotal} pts</span>
+                    Total Sistemas Sensoriales (ST):{' '}
+                    <span className="font-mono text-sky-300 text-base">
+                      {spmTotal !== undefined ? `${spmTotal} T` : 'Sin evaluar'}
+                    </span>
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
                   <span className="text-xs text-slate-300 font-semibold">Clasificación Global:</span>
                   <span className={`px-3 py-1 rounded-xl font-black text-xs ${
-                    spmTotal < 125 
-                      ? 'bg-emerald-500 text-white' 
-                      : spmTotal <= 155 
-                      ? 'bg-amber-400 text-slate-950' 
+                    spmTotal === undefined
+                      ? 'bg-slate-700 text-slate-200'
+                      : spmTotal < 60
+                      ? 'bg-emerald-500 text-white'
+                      : spmTotal < 70
+                      ? 'bg-amber-400 text-slate-950'
                       : 'bg-rose-500 text-white'
                   }`}>
-                    {spmTotal < 125 ? 'Típico (40-59)' : spmTotal <= 155 ? 'Algunos Problemas (60-69)' : 'Disfunción Definida (70-80)'}
+                    {spmTotal === undefined
+                      ? 'Sin evaluar'
+                      : classifySPMTScore(spmTotal).range}
                   </span>
                 </div>
               </div>
@@ -4850,7 +5509,7 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                         setSelectedCifCodes(prev => Array.from(new Set([...prev, ...codesFound])));
                       }
 
-                      setSavedSuccessAlert('⚡ Diagnóstico CIF autogenerado a partir de los datos clínicos del paciente.');
+                      setSavedSuccessAlert('⚡ Diagnóstico CIF autogenerado a partir de los datos clínicos del usuario.');
                       setTimeout(() => setSavedSuccessAlert(null), 3500);
                     }}
                     className="flex items-center gap-1.5 px-4 py-2.5 bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-slate-950 font-black text-xs rounded-xl shadow-md transition-all cursor-pointer shrink-0 hover:scale-102 active:scale-98"
@@ -5004,6 +5663,25 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                         </div>
                       );
                     })}
+                </div>
+
+                {/* Estado Motor Actual sincronizado con Anamnesis e Informe */}
+                <div className="pt-2 border-t border-slate-200">
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="font-bold text-slate-800 text-xs">
+                      Estado motor actual (sincronizado con Anamnesis e Informe Clínico):
+                    </label>
+                    <span className="text-[11px] text-slate-500">
+                      Campo único guardado en Firestore
+                    </span>
+                  </div>
+                  <textarea
+                    rows={3}
+                    value={currentMotorStatus}
+                    onChange={e => setCurrentMotorStatus(e.target.value)}
+                    placeholder="Describe el control postural actual, transiciones motrices, desplazamientos, marcha, equilibrio y apoyos funcionales observados..."
+                    className="w-full px-3 py-2.5 border border-slate-300 rounded-xl text-xs font-sans leading-relaxed focus:ring-2 focus:ring-blue-500 outline-hidden bg-slate-50/50 focus:bg-white"
+                  />
                 </div>
 
                 {/* Textarea del Diagnóstico Funcional CIF */}
@@ -5448,7 +6126,7 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                 <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
               </div>
               <p className="text-xs text-slate-200">
-                Has modificado la ficha de <strong className="text-white">{currentPatient ? `${currentPatient.firstName} ${currentPatient.lastName}` : 'este paciente'}</strong>.
+                Has modificado la ficha de <strong className="text-white">{currentPatient ? `${currentPatient.firstName} ${currentPatient.lastName}` : 'este usuario'}</strong>.
               </p>
             </div>
           </div>

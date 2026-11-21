@@ -5,7 +5,11 @@ import {
   LibraryFileCategory, 
   User 
 } from '../types';
-import { libraryStorageService } from '../services/libraryStorageService';
+import { 
+  libraryStorageService, 
+  validateLibraryUploadFile, 
+  MAX_LIBRARY_FILE_SIZE_BYTES 
+} from '../services/libraryStorageService';
 import { formatDateDMY } from '../utils/ageHelper';
 import { 
   BookOpen, 
@@ -61,6 +65,9 @@ export const LibraryManagementView: React.FC<LibraryManagementViewProps> = ({
   const [uploadKeyPoints, setUploadKeyPoints] = useState('');
   const [selectedFileObj, setSelectedFileObj] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<number>(0);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [actionBanner, setActionBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   // Delete modal state
   const [fileToDelete, setFileToDelete] = useState<LibraryFileDocument | null>(null);
@@ -104,44 +111,60 @@ export const LibraryManagementView: React.FC<LibraryManagementViewProps> = ({
   });
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setUploadError(null);
     const file = e.target.files?.[0];
-    if (file) {
+    if (!file) return;
+    try {
+      validateLibraryUploadFile(file);
       setSelectedFileObj(file);
       if (!uploadFileName) {
         setUploadFileName(file.name.replace(/\.[^/.]+$/, ''));
       }
-      // Simple automated summary preview
       if (!uploadSummary) {
         setUploadSummary(`Documento cargado (${file.name}, ${(file.size / 1024).toFixed(0)} KB) incorporado para consulta clínica e informes.`);
       }
       if (!uploadKeyPoints) {
         setUploadKeyPoints('Información técnica clínica de referencia\nPautas aplicables a intervención kinésica\nCriterios de valoración y seguimiento');
       }
+    } catch (err: any) {
+      setSelectedFileObj(null);
+      setUploadError(err?.message || 'Archivo inválido.');
+      e.target.value = '';
     }
   };
 
   const handleUploadSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!uploadFileName.trim()) return;
+    setUploadError(null);
+    if (!uploadFileName.trim()) {
+      setUploadError('Ingrese un nombre descriptivo para el documento.');
+      return;
+    }
+    if (!selectedFileObj) {
+      setUploadError('Seleccione un archivo del dispositivo (PDF, Word, Excel o imagen, máx. 20 MB) para subirlo a Firebase Storage.');
+      return;
+    }
+
+    try {
+      validateLibraryUploadFile(selectedFileObj);
+    } catch (valErr: any) {
+      setUploadError(valErr?.message || 'Archivo no válido.');
+      return;
+    }
 
     setUploading(true);
+    setUploadProgress(0);
     try {
       const fileId = `lib_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`;
       let fileType: LibraryFileDocument['fileType'] = 'other';
-      const ext = selectedFileObj ? selectedFileObj.name.split('.').pop()?.toLowerCase() : 'pdf';
-      
+      const ext = selectedFileObj.name.split('.').pop()?.toLowerCase() || '';
+
       if (ext === 'pdf') fileType = 'pdf';
       else if (ext === 'doc' || ext === 'docx') fileType = 'doc';
       else if (ext === 'xls' || ext === 'xlsx' || ext === 'csv') fileType = 'xls';
-      else if (['jpg', 'jpeg', 'png', 'webp', 'svg'].includes(ext || '')) fileType = 'image';
+      else if (['jpg', 'jpeg', 'png', 'webp', 'gif', 'svg'].includes(ext)) fileType = 'image';
 
       const patient = patients.find(p => p.id === uploadPatientId);
-
-      // Create object URL or fallback data URL
-      let downloadUrl = '';
-      if (selectedFileObj) {
-        downloadUrl = URL.createObjectURL(selectedFileObj);
-      }
 
       const keyPointsList = uploadKeyPoints
         .split('\n')
@@ -151,14 +174,14 @@ export const LibraryManagementView: React.FC<LibraryManagementViewProps> = ({
       const newDoc: LibraryFileDocument = {
         id: fileId,
         name: uploadFileName.trim(),
-        fileName: selectedFileObj ? selectedFileObj.name : `${uploadFileName.trim()}.${ext}`,
+        fileName: selectedFileObj.name,
         fileType,
         scope: uploadScope,
         patientId: uploadScope === 'paciente' ? uploadPatientId : undefined,
         patientName: uploadScope === 'paciente' && patient ? `${patient.firstName} ${patient.lastName}` : undefined,
         category: uploadCategory,
-        downloadUrl,
-        fileSizeBytes: selectedFileObj ? selectedFileObj.size : 150000,
+        downloadUrl: '',
+        fileSizeBytes: selectedFileObj.size,
         uploadedAt: new Date().toISOString(),
         uploadedBy: 'Klgo. Aldo Olivares Araya',
         summary: uploadSummary.trim() || 'Documento clínico y técnico guardado en biblioteca.',
@@ -166,14 +189,24 @@ export const LibraryManagementView: React.FC<LibraryManagementViewProps> = ({
         isChecklistActive: uploadCategory === 'comunicacion_critica'
       };
 
-      await libraryStorageService.saveLibraryFile(newDoc, selectedFileObj || undefined);
+      await libraryStorageService.saveLibraryFile(
+        newDoc,
+        selectedFileObj,
+        undefined,
+        (pct) => setUploadProgress(pct)
+      );
       setShowUploadModal(false);
       resetUploadForm();
       await loadFiles();
+      setActionBanner({
+        type: 'success',
+        text: `Archivo "${newDoc.name}" subido a Firebase Storage y guardado en Firestore correctamente.`
+      });
     } catch (err: any) {
-      alert(`Error al guardar archivo: ${err?.message || 'Error desconocido'}`);
+      setUploadError(err?.message || 'Error al subir archivo a Firebase Storage.');
     } finally {
       setUploading(false);
+      setUploadProgress(0);
     }
   };
 
@@ -185,22 +218,41 @@ export const LibraryManagementView: React.FC<LibraryManagementViewProps> = ({
     setUploadSummary('');
     setUploadKeyPoints('');
     setSelectedFileObj(null);
+    setUploadError(null);
+    setUploadProgress(0);
   };
 
   const confirmDelete = async () => {
     if (!fileToDelete) return;
+    setActionBanner(null);
     try {
+      const deletedName = fileToDelete.name;
       await libraryStorageService.deleteLibraryFile(fileToDelete.id);
       setFileToDelete(null);
       await loadFiles();
+      setActionBanner({
+        type: 'success',
+        text: `Archivo "${deletedName}" eliminado de Firebase Storage y Firestore.`
+      });
     } catch (err: any) {
-      alert(`Error al eliminar: ${err?.message || 'Error desconocido'}`);
+      setFileToDelete(null);
+      setActionBanner({
+        type: 'error',
+        text: `No se pudo eliminar el archivo: ${err?.message || 'Error desconocido'}`
+      });
     }
   };
 
   const handleSetActiveChecklist = async (file: LibraryFileDocument) => {
-    await libraryStorageService.setActiveCommunicationChecklist(file.id);
-    await loadFiles();
+    try {
+      await libraryStorageService.setActiveCommunicationChecklist(file.id);
+      await loadFiles();
+    } catch (err: any) {
+      setActionBanner({
+        type: 'error',
+        text: `Error al activar lista de comunicación: ${err?.message || 'Error de Firebase'}`
+      });
+    }
   };
 
   const handleOpenMarketingContext = async () => {
@@ -243,6 +295,32 @@ export const LibraryManagementView: React.FC<LibraryManagementViewProps> = ({
 
   return (
     <div className="space-y-6">
+      {actionBanner && (
+        <div
+          className={`p-3.5 rounded-2xl border text-xs font-bold flex items-center justify-between gap-3 ${
+            actionBanner.type === 'success'
+              ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+              : 'bg-rose-50 border-rose-300 text-rose-900'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            {actionBanner.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            ) : (
+              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+            )}
+            <span>{actionBanner.text}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActionBanner(null)}
+            className="text-current opacity-60 hover:opacity-100 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {/* 1. Header Banner */}
       <div className="bg-gradient-to-r from-teal-800 via-teal-700 to-cyan-800 text-white rounded-3xl p-6 sm:p-8 shadow-sm flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
         <div className="space-y-2 max-w-2xl">
@@ -522,19 +600,46 @@ export const LibraryManagementView: React.FC<LibraryManagementViewProps> = ({
             </div>
 
             <form onSubmit={handleUploadSubmit} className="space-y-4 text-xs">
+              {uploadError && (
+                <div className="p-3 bg-rose-50 border border-rose-300 rounded-xl text-rose-900 font-bold flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <span>{uploadError}</span>
+                </div>
+              )}
+
               {/* File selector input */}
               <div className="space-y-1.5">
                 <label className="font-bold text-slate-700 block">
-                  Seleccionar archivo del dispositivo:
+                  Seleccionar archivo del dispositivo (PDF, Word, Excel o imagen · Máx. {Math.round(MAX_LIBRARY_FILE_SIZE_BYTES / (1024 * 1024))} MB):
                 </label>
                 <input
                   type="file"
                   accept=".pdf,.doc,.docx,.xls,.xlsx,.csv,image/*"
                   onChange={handleFileChange}
                   className="w-full text-xs text-slate-500 file:mr-3 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-teal-50 file:text-teal-700 hover:file:bg-teal-100 cursor-pointer border border-slate-200 rounded-xl p-1.5"
-                  required={!uploadFileName}
+                  required
                 />
+                {selectedFileObj && (
+                  <p className="text-[11px] font-semibold text-teal-800">
+                    Archivo listo: {selectedFileObj.name} ({(selectedFileObj.size / 1024).toFixed(0)} KB)
+                  </p>
+                )}
               </div>
+
+              {uploading && (
+                <div className="space-y-1.5 p-3 bg-teal-50 border border-teal-200 rounded-xl">
+                  <div className="flex items-center justify-between text-[11px] font-bold text-teal-900">
+                    <span>Subiendo archivo real a Firebase Storage...</span>
+                    <span className="font-mono">{uploadProgress}%</span>
+                  </div>
+                  <div className="w-full h-2 bg-teal-100 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-teal-600 transition-all duration-200"
+                      style={{ width: `${uploadProgress}%` }}
+                    />
+                  </div>
+                </div>
+              )}
 
               {/* Document Name */}
               <div className="space-y-1.5">

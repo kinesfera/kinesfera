@@ -108,6 +108,13 @@ export const SPMOnlineFormModal: React.FC<SPMOnlineFormModalProps> = ({
     setAnswers(newAnswers);
   };
 
+  const mapLegacyRange = (r: string, t: number | null): SensoryProcessingMeasureSPM2['totalSensoryRange'] | undefined => {
+    if (t === null) return undefined;
+    if (t >= 70 || r.includes('Severa')) return 'Disfunción Severa (70-80)';
+    if (t >= 60 || r.includes('Moderada')) return 'Dificultades Moderadas (60-69)';
+    return 'Típico (40-59)';
+  };
+
   const handleFormSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setIsSubmitting(true);
@@ -115,31 +122,31 @@ export const SPMOnlineFormModal: React.FC<SPMOnlineFormModalProps> = ({
     const calculatedData: SensoryProcessingMeasureSPM2 = {
       targetAgeGroup: ageGroup,
       questionnaireType: formType,
-      socialParticipationScore: scores.social.t,
-      socialParticipationRange: scores.social.range,
-      visionScore: scores.vision.t,
-      visionRange: scores.vision.range,
-      hearingScore: scores.hearing.t,
-      hearingRange: scores.hearing.range,
-      touchScore: scores.touch.t,
-      touchRange: scores.touch.range,
-      tasteSmellScore: scores.tasteSmell.t,
-      tasteSmellRange: scores.tasteSmell.range,
-      bodyAwarenessScore: scores.bodyAwareness.t,
-      bodyAwarenessRange: scores.bodyAwareness.range,
-      balanceMotionScore: scores.balanceMotion.t,
-      balanceMotionRange: scores.balanceMotion.range,
-      planningIdeasScore: scores.planningIdeas.t,
-      planningIdeasRange: scores.planningIdeas.range,
-      totalSensoryScore: scores.totalSensory.t,
-      totalSensoryRange: scores.totalSensory.range,
-      difHomeSchoolScore: 3,
-      difInterpretation: 'Sin Diferencia',
+      socialParticipationScore: scores.social.t ?? undefined,
+      socialParticipationRange: mapLegacyRange(scores.social.range, scores.social.t),
+      visionScore: scores.vision.t ?? undefined,
+      visionRange: mapLegacyRange(scores.vision.range, scores.vision.t),
+      hearingScore: scores.hearing.t ?? undefined,
+      hearingRange: mapLegacyRange(scores.hearing.range, scores.hearing.t),
+      touchScore: scores.touch.t ?? undefined,
+      touchRange: mapLegacyRange(scores.touch.range, scores.touch.t),
+      tasteSmellScore: scores.tasteSmell.t ?? undefined,
+      tasteSmellRange: mapLegacyRange(scores.tasteSmell.range, scores.tasteSmell.t),
+      bodyAwarenessScore: scores.bodyAwareness.t ?? undefined,
+      bodyAwarenessRange: mapLegacyRange(scores.bodyAwareness.range, scores.bodyAwareness.t),
+      balanceMotionScore: scores.balanceMotion.t ?? undefined,
+      balanceMotionRange: mapLegacyRange(scores.balanceMotion.range, scores.balanceMotion.t),
+      planningIdeasScore: scores.planningIdeas.t ?? undefined,
+      planningIdeasRange: mapLegacyRange(scores.planningIdeas.range, scores.planningIdeas.t),
+      totalSensoryScore: scores.totalSensory.t ?? undefined,
+      totalSensoryRange: mapLegacyRange(scores.totalSensory.range, scores.totalSensory.t),
+      difHomeSchoolScore: undefined,
+      difInterpretation: undefined,
       itemAnswers: answers,
       totalAnsweredCount: answeredTotal,
       applicationMethod: formType === 'hogar' ? 'enlace_padres' : 'enlace_escuela',
       questionnaireFilledDate: new Date().toISOString().slice(0, 10),
-      respondentName: respondentName.trim() || (formType === 'hogar' ? 'Familia del Paciente' : 'Profesor/a de Aula'),
+      respondentName: respondentName.trim() || (formType === 'hogar' ? 'Familia del Usuario' : 'Profesor/a de Aula'),
       respondentRelationship: respondentRelationship
     };
 
@@ -185,7 +192,7 @@ export const SPMOnlineFormModal: React.FC<SPMOnlineFormModalProps> = ({
                 Cuestionario Oficial SPM-2 ({getAgeGroupLabel(ageGroup)})
               </h3>
               <p className="text-xs text-blue-100">
-                Ficha del Paciente: <strong className="text-white">{patientName || 'Paciente en Evaluación'}</strong>
+                Ficha del Usuario: <strong className="text-white">{patientName || 'Usuario en Evaluación'}</strong>
               </p>
             </div>
           </div>
@@ -365,13 +372,13 @@ export const SPMOnlineFormModal: React.FC<SPMOnlineFormModalProps> = ({
                   El enlace generado a continuación abre directamente el cuestionario estandarizado <strong>SPM ({ageGroup === '2_a_5_anos' ? '2 a 5 años' : 'mayor a 5 años'})</strong> adaptado para <strong>{formType === 'hogar' ? 'Padres / Cuidadores' : 'Docentes / Educadores'}</strong>.
                 </p>
                 <p className="text-[11px] text-sky-800">
-                  Al contestar las {totalQuestions} preguntas desde su teléfono o computador, los datos se sincronizan y calculan automáticamente el perfil sensorial estandarizado (Puntajes T, Percentiles y Disfunción Sensorial) en la ficha clínica de este paciente.
+                  Al contestar las {totalQuestions} preguntas desde su teléfono o computador, los datos se sincronizan y calculan automáticamente el perfil sensorial estandarizado (Puntajes T normativos) en la ficha clínica de este usuario.
                 </p>
               </div>
 
               <div>
                 <label className="text-xs font-bold text-slate-700 block mb-1.5">
-                  Enlace único generado para este paciente:
+                  Enlace único generado para este usuario:
                 </label>
                 <div className="flex items-center gap-2">
                   <input
@@ -395,7 +402,7 @@ export const SPMOnlineFormModal: React.FC<SPMOnlineFormModalProps> = ({
                   Mensaje sugerido para enviar por WhatsApp o Email:
                 </span>
                 <p className="p-3 bg-white border border-slate-200 rounded-xl text-xs text-slate-700 font-sans italic">
-                  "Estimada familia/profesor(a): Para complementar la evaluación de {patientName || 'nuestro paciente'}, le solicitamos responder este cuestionario de procesamiento sensorial SPM ({totalQuestions} preguntas): {shareableUrl}. Le tomará entre 10 y 15 minutos. Muchas gracias."
+                  "Estimada familia/profesor(a): Para complementar la evaluación de {patientName || 'nuestro usuario'}, le solicitamos responder este cuestionario de procesamiento sensorial SPM ({totalQuestions} preguntas): {shareableUrl}. Le tomará entre 10 y 15 minutos. Muchas gracias."
                 </p>
               </div>
 
@@ -608,13 +615,21 @@ export const SPMOnlineFormModal: React.FC<SPMOnlineFormModalProps> = ({
                     <div key={idx} className="bg-white/10 p-2.5 rounded-xl border border-white/10 space-y-1">
                       <div className="text-[10px] text-slate-300 font-semibold truncate">{sc.label}</div>
                       <div className="flex items-baseline justify-between">
-                        <span className="text-xs font-mono font-bold text-sky-300">Bruto: {sc.score.raw}</span>
-                        <span className="text-xs font-mono font-black text-white">T: {sc.score.t}</span>
+                        <span className="text-xs font-mono font-bold text-sky-300">Bruto: {sc.score.raw || '—'}</span>
+                        <span className="text-xs font-mono font-black text-white">
+                          {sc.score.t !== null ? `T: ${sc.score.t}` : sc.score.hasStandaloneTScore ? 'Pendiente' : 'Solo ST'}
+                        </span>
                       </div>
                       <span className={`text-[9px] font-bold block truncate px-1.5 py-0.5 rounded ${
-                        sc.score.t >= 70 ? 'bg-rose-500/30 text-rose-300' : sc.score.t >= 60 ? 'bg-amber-500/30 text-amber-300' : 'bg-emerald-500/30 text-emerald-300'
+                        sc.score.t === null
+                          ? 'bg-slate-600/50 text-slate-300'
+                          : sc.score.t >= 70
+                          ? 'bg-rose-500/30 text-rose-300'
+                          : sc.score.t >= 60
+                          ? 'bg-amber-500/30 text-amber-300'
+                          : 'bg-emerald-500/30 text-emerald-300'
                       }`}>
-                        {sc.score.range.split(' ')[0]}
+                        {sc.score.range}
                       </span>
                     </div>
                   ))}
@@ -622,10 +637,17 @@ export const SPMOnlineFormModal: React.FC<SPMOnlineFormModalProps> = ({
 
                 <div className="pt-1 flex items-center justify-between text-xs border-t border-white/10">
                   <span className="text-slate-300">
-                    Total Sistemas Sensoriales (TOT): <strong className="text-sky-300 font-mono">{scores.totalSensory.raw} pts</strong> (T={scores.totalSensory.t})
+                    Total Sistemas Sensoriales (ST): <strong className="text-sky-300 font-mono">{scores.totalSensory.raw} pts</strong>{' '}
+                    ({scores.totalSensory.t !== null ? `T=${scores.totalSensory.t}` : 'Incompleto'})
                   </span>
                   <span className={`font-black px-2 py-0.5 rounded text-xs ${
-                    scores.totalSensory.t >= 70 ? 'bg-rose-500 text-white' : scores.totalSensory.t >= 60 ? 'bg-amber-500 text-slate-950' : 'bg-emerald-500 text-white'
+                    scores.totalSensory.t === null
+                      ? 'bg-slate-700 text-slate-200'
+                      : scores.totalSensory.t >= 70
+                      ? 'bg-rose-500 text-white'
+                      : scores.totalSensory.t >= 60
+                      ? 'bg-amber-500 text-slate-950'
+                      : 'bg-emerald-500 text-white'
                   }`}>
                     {scores.totalSensory.range}
                   </span>
@@ -656,7 +678,7 @@ export const SPMOnlineFormModal: React.FC<SPMOnlineFormModalProps> = ({
 
               {submittedNotice && (
                 <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs rounded-xl text-center font-bold animate-in fade-in">
-                  ✓ Respuestas del cuestionario SPM integradas exitosamente a la ficha clínica del paciente.
+                  ✓ Respuestas del cuestionario SPM integradas exitosamente a la ficha clínica del usuario.
                 </div>
               )}
 

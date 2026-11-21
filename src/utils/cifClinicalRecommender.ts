@@ -107,7 +107,7 @@ export const CIF_CODES_BANK: CIFCodeItem[] = [
     domain: 's',
     domainLabel: 'Estructuras Corporales (s)',
     title: 'Estructura del cerebro y encéfalo',
-    description: 'Circuitos corticosubcorticales, vías de mielinización activa e integración sensoriomotriz central.',
+    description: 'Circuitos corticosubcorticales, vías de mielinización activa y coordinación sensoriomotriz central.',
     defaultQualifier: '.1'
   },
   {

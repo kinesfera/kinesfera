@@ -7,22 +7,23 @@ import {
   ProgressNote, 
   PatientAnamnesis, 
   ClinicalEvaluations, 
-  ComprehensiveReport 
+  ComprehensiveReport,
+  PsychomotorWorkshopGroup, 
+  PsychomotorParticipant, 
+  PsychomotorParticipantEvaluation, 
+  PsychomotorWorkshopSession,
+  ProgressReportRecord,
+  AdaptiveWeeklyPlanRecord
 } from '../types';
 import { PatientProgressSheet } from './PatientProgressSheet';
 import { PatientEvaluationForm } from './PatientEvaluationForm';
 import { ComprehensiveReportViewer } from './ComprehensiveReportViewer';
+import { ProgressReportView } from './ProgressReportView';
 import { MarketingBusinessHub } from './MarketingBusinessHub';
 import { NicheTrendsAndIntelligenceHub } from './NicheTrendsAndIntelligenceHub';
 import { LibraryManagementView } from './LibraryManagementView';
 import { SPMEvaluationSection } from './SPMEvaluationSection';
 import { PsychomotorWorkshopsView } from './PsychomotorWorkshopsView';
-import { 
-  PsychomotorWorkshopGroup, 
-  PsychomotorParticipant, 
-  PsychomotorParticipantEvaluation, 
-  PsychomotorWorkshopSession 
-} from '../types';
 import { clinicalStorage } from '../utils/clinicalStorage';
 import { formatDateDMY } from '../utils/ageHelper';
 import { auth } from '../services/firebase';
@@ -67,6 +68,8 @@ interface ClinicalPortalViewProps {
   workshopParticipants?: PsychomotorParticipant[];
   workshopEvaluations?: PsychomotorParticipantEvaluation[];
   workshopSessions?: PsychomotorWorkshopSession[];
+  progressReports?: ProgressReportRecord[];
+  adaptiveWeeklyPlans?: AdaptiveWeeklyPlanRecord[];
   onAssignExercise: (patientId: string, exerciseId: 'squats' | 'kneeTouch' | 'armsUp') => void;
   onCreateReport: (newReport: Report) => void;
   onAddProgressNote: (note: Omit<ProgressNote, 'id'>) => void;
@@ -77,6 +80,9 @@ interface ClinicalPortalViewProps {
   onSaveAnamnesis: (patientId: string, data: PatientAnamnesis) => void;
   onSaveEvaluations: (patientId: string, data: ClinicalEvaluations) => void;
   onGenerateComprehensiveReport: (report: ComprehensiveReport) => void;
+  onSaveProgressReport?: (report: ProgressReportRecord) => void;
+  onDeleteProgressReport?: (reportId: string) => void;
+  onSaveAdaptiveWeeklyPlan?: (plan: AdaptiveWeeklyPlanRecord) => void;
   onClearAllPatients?: () => void;
 }
 
@@ -94,6 +100,8 @@ export const ClinicalPortalView: React.FC<ClinicalPortalViewProps> = ({
   workshopParticipants = [],
   workshopEvaluations = [],
   workshopSessions = [],
+  progressReports = [],
+  adaptiveWeeklyPlans = [],
   onAssignExercise,
   onCreateReport,
   onAddProgressNote,
@@ -104,18 +112,22 @@ export const ClinicalPortalView: React.FC<ClinicalPortalViewProps> = ({
   onSaveAnamnesis,
   onSaveEvaluations,
   onGenerateComprehensiveReport,
+  onSaveProgressReport,
+  onDeleteProgressReport,
+  onSaveAdaptiveWeeklyPlan,
   onClearAllPatients
 }) => {
-  // 8 Primary Tabs:
-  // 1) add_patient_eval: Ingreso de paciente, anamnesis y pruebas aplicadas
+  // 9 Primary Tabs:
+  // 1) add_patient_eval: Ingreso de usuario, anamnesis y pruebas aplicadas
   // 2) workshops: Talleres de Psicomotricidad (Grupos, Participantes, Evaluación 7 áreas, Sesiones, Pagos)
   // 3) comprehensive_report: Informe consolidado con descarga en PDF y Word
-  // 4) spm_eval: Evaluaciones SPM-2 por rango de edad
-  // 5) library: Biblioteca de documentos y listas de habilidades
-  // 6) progress_sheet: Plantilla de progreso (seguimiento diario)
-  // 7) niche_trends: Nutrición de datos de la cohorte & Tendencias del nicho
-  // 8) marketing_growth: Marketing, ventas éticas, metas mes 1, derivadores Copiapó y CRM
-  const [activeSubTab, setActiveSubTab] = useState<'add_patient_eval' | 'workshops' | 'comprehensive_report' | 'spm_eval' | 'library' | 'progress_sheet' | 'niche_trends' | 'marketing_growth'>('add_patient_eval');
+  // 4) progress_report: Informe de Progreso periódico (Antes vs Ahora, línea de tiempo y WhatsApp)
+  // 5) spm_eval: Evaluaciones SPM-2 por rango de edad
+  // 6) library: Biblioteca de documentos y listas de habilidades
+  // 7) progress_sheet: Plantilla de progreso (seguimiento diario y cierre de sesión)
+  // 8) niche_trends: Nutrición de datos de la cohorte & Tendencias del nicho
+  // 9) marketing_growth: Marketing, ventas éticas, metas mes 1, derivadores Copiapó y CRM
+  const [activeSubTab, setActiveSubTab] = useState<'add_patient_eval' | 'workshops' | 'comprehensive_report' | 'progress_report' | 'spm_eval' | 'library' | 'progress_sheet' | 'niche_trends' | 'marketing_growth'>('add_patient_eval');
   
   // Clinician customizable profile in localStorage (Starts blank or customized by the clinician)
   const [profName, setProfName] = useState(() => {
@@ -172,6 +184,12 @@ export const ClinicalPortalView: React.FC<ClinicalPortalViewProps> = ({
   };
 
   const selectedPatient = patients.find(p => p.id === selectedPatientId) || patients[0];
+  const isSelectedPatientDueForProgressReport = selectedPatient
+    ? progressNotes.filter(n => n.patientId === selectedPatient.id).length >= (selectedPatient.progressReportIntervalSessions || 10)
+    : false;
+  const dueProgressUsersCount = patients.filter(
+    p => progressNotes.filter(n => n.patientId === p.id).length >= (p.progressReportIntervalSessions || 10)
+  ).length;
 
   const handleSaveClinicianProfile = (e: React.FormEvent) => {
     e.preventDefault();
@@ -328,7 +346,7 @@ export const ClinicalPortalView: React.FC<ClinicalPortalViewProps> = ({
         protectiveResponses: 'Conservadas',
         balanceSittingAndStanding: 'Funcional',
         transferAbility: 'Autónomo',
-        gaitObservation: 'Marcha activa',
+        gaitObservation: anamnesisData[selectedPatient.id]?.currentMotorStatus || '',
         sensoryProfile: 'Evaluado mediante SPM-2',
         functionalDiagnosisCIF: 'Evaluación funcional kinésica completada.',
         therapeuticGoalsShortTerm: '',
@@ -397,7 +415,7 @@ export const ClinicalPortalView: React.FC<ClinicalPortalViewProps> = ({
           <button
             onClick={() => setShowConfirmClearModal(true)}
             className="flex items-center gap-1.5 px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold rounded-xl transition-colors cursor-pointer"
-            title="Eliminar todos los datos de pacientes anteriores para comenzar desde 0"
+            title="Eliminar todos los datos de usuarios anteriores para comenzar desde 0"
           >
             <RotateCcw className="w-3.5 h-3.5 text-rose-600" />
             <span>Comenzar desde 0</span>
@@ -539,7 +557,29 @@ export const ClinicalPortalView: React.FC<ClinicalPortalViewProps> = ({
             </span>
           </button>
 
-          {/* TAB 3: Evaluaciones SPM por Edad */}
+          {/* TAB 4: Informe de Progreso Periódico */}
+          <button
+            onClick={() => setActiveSubTab('progress_report')}
+            className={`flex items-center gap-2 px-3.5 py-2.5 text-xs font-bold rounded-xl transition-all cursor-pointer ${
+              activeSubTab === 'progress_report'
+                ? 'bg-emerald-700 text-white shadow-xs ring-2 ring-emerald-400/50'
+                : 'text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200'
+            }`}
+          >
+            <TrendingUp className="w-4 h-4 text-emerald-500" />
+            <span>4. Informe de Progreso</span>
+            {(isSelectedPatientDueForProgressReport || dueProgressUsersCount > 0) ? (
+              <span className="text-[10px] font-black px-1.5 py-0.5 rounded-md bg-amber-300 text-amber-950 font-mono">
+                Corresponde ({dueProgressUsersCount || 1})
+              </span>
+            ) : (
+              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-md bg-emerald-200 text-emerald-950">
+                {progressReports.length}
+              </span>
+            )}
+          </button>
+
+          {/* TAB 5: Evaluaciones SPM por Edad */}
           <button
             onClick={() => setActiveSubTab('spm_eval')}
             className={`flex items-center gap-2 px-3.5 py-2.5 text-xs font-bold rounded-xl transition-all cursor-pointer ${
@@ -549,13 +589,13 @@ export const ClinicalPortalView: React.FC<ClinicalPortalViewProps> = ({
             }`}
           >
             <ClipboardCheck className="w-4 h-4 text-purple-300" />
-            <span>3. Evaluaciones SPM</span>
+            <span>5. Evaluaciones SPM</span>
             <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-purple-200/80 text-purple-900 font-mono">
               Por Edad
             </span>
           </button>
 
-          {/* TAB 4: Biblioteca de Documentos y Listas de Habilidades */}
+          {/* TAB 6: Biblioteca de Documentos y Listas de Habilidades */}
           <button
             onClick={() => setActiveSubTab('library')}
             className={`flex items-center gap-2 px-3.5 py-2.5 text-xs font-bold rounded-xl transition-all cursor-pointer ${
@@ -565,13 +605,13 @@ export const ClinicalPortalView: React.FC<ClinicalPortalViewProps> = ({
             }`}
           >
             <BookOpen className="w-4 h-4 text-indigo-300" />
-            <span>4. Biblioteca</span>
+            <span>6. Biblioteca</span>
             <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-indigo-200/80 text-indigo-900 font-mono">
               Archivos & Listas
             </span>
           </button>
 
-          {/* TAB 5: Plantilla de Progreso (Seguimiento Diario) */}
+          {/* TAB 7: Plantilla de Progreso (Seguimiento Diario) */}
           <button
             onClick={() => setActiveSubTab('progress_sheet')}
             className={`flex items-center gap-2 px-3.5 py-2.5 text-xs font-bold rounded-xl transition-all cursor-pointer ${
@@ -581,13 +621,13 @@ export const ClinicalPortalView: React.FC<ClinicalPortalViewProps> = ({
             }`}
           >
             <ClipboardList className="w-4 h-4 text-emerald-300" />
-            <span>5. Progreso Diario</span>
+            <span>7. Progreso Diario</span>
             <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-md bg-white/20 text-white">
               {progressNotes.length}
             </span>
           </button>
 
-          {/* TAB 6: Tendencias e Inteligencia del Nicho (Nutrición de Datos) */}
+          {/* TAB 8: Tendencias e Inteligencia del Nicho (Nutrición de Datos) */}
           <button
             onClick={() => setActiveSubTab('niche_trends')}
             className={`flex items-center gap-2 px-3.5 py-2.5 text-xs font-bold rounded-xl transition-all cursor-pointer ${
@@ -597,10 +637,10 @@ export const ClinicalPortalView: React.FC<ClinicalPortalViewProps> = ({
             }`}
           >
             <Brain className="w-4 h-4 text-teal-300" />
-            <span>6. Inteligencia & Nicho</span>
+            <span>8. Inteligencia & Nicho</span>
           </button>
 
-          {/* TAB 7: Marketing, Ventas & Crecimiento del Negocio */}
+          {/* TAB 9: Marketing, Ventas & Crecimiento del Negocio */}
           <button
             onClick={() => setActiveSubTab('marketing_growth')}
             className={`flex items-center gap-2 px-3.5 py-2.5 text-xs font-bold rounded-xl transition-all cursor-pointer ${
@@ -610,14 +650,14 @@ export const ClinicalPortalView: React.FC<ClinicalPortalViewProps> = ({
             }`}
           >
             <TrendingUp className="w-4 h-4 text-amber-300" />
-            <span>7. Marketing & Ventas</span>
+            <span>9. Marketing & Ventas</span>
           </button>
 
         </div>
       </div>
 
       {/* ========================================================================= */}
-      {/* VISTA 1: Ingreso de Pacientes, Anamnesis y Pruebas Clínicas                */}
+      {/* VISTA 1: Ingreso de Usuarios, Anamnesis y Pruebas Clínicas                 */}
       {/* ========================================================================= */}
       {activeSubTab === 'add_patient_eval' && (
         <PatientEvaluationForm
@@ -626,11 +666,13 @@ export const ClinicalPortalView: React.FC<ClinicalPortalViewProps> = ({
           onSelectPatient={setSelectedPatientId}
           anamnesisData={anamnesisData}
           evaluationsData={evaluationsData}
+          progressNotes={progressNotes}
           onSaveAnamnesis={onSaveAnamnesis}
           onSaveEvaluations={onSaveEvaluations}
           onAddNewPatient={onAddNewPatient}
           onUpdatePatient={onUpdatePatient}
           onGenerateReport={handleReportGenerated}
+          onOpenProgressReport={() => setActiveSubTab('progress_report')}
           clinicianName={profName || 'Klgo. Profesional Tratante'}
           clinicianSpecialty={profSpecialty}
           clinicianInstitution={profInstitution}
@@ -695,6 +737,7 @@ export const ClinicalPortalView: React.FC<ClinicalPortalViewProps> = ({
                 institution: profInstitution || selectedComprehensiveReport.institution
               }}
               progressNotes={progressNotes.filter(n => n.patientId === selectedComprehensiveReport.patientId)}
+              onSaveReport={(updatedReport) => onGenerateComprehensiveReport(updatedReport)}
               onEditReport={() => setActiveSubTab('add_patient_eval')}
               onSelectAnotherPatient={() => setActiveSubTab('add_patient_eval')}
               onGoToLibrary={() => setActiveSubTab('library')}
@@ -718,6 +761,28 @@ export const ClinicalPortalView: React.FC<ClinicalPortalViewProps> = ({
           )}
 
         </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* VISTA 4: Informe de Progreso Periódico (Antes vs Ahora + WhatsApp)        */}
+      {/* ========================================================================= */}
+      {activeSubTab === 'progress_report' && (
+        <ProgressReportView
+          patients={patients}
+          selectedPatientId={selectedPatientId}
+          onSelectPatient={setSelectedPatientId}
+          anamnesisData={anamnesisData}
+          evaluationsData={evaluationsData}
+          progressNotes={progressNotes}
+          progressReports={progressReports}
+          onSaveProgressReport={(rep) => onSaveProgressReport?.(rep)}
+          onDeleteProgressReport={(id) => onDeleteProgressReport?.(id)}
+          onUpdatePatient={onUpdatePatient}
+          clinicianName={profName || 'Klgo. Profesional Tratante'}
+          clinicianSpecialty={profSpecialty}
+          clinicianRegistry={profRegistry}
+          institution={profInstitution}
+        />
       )}
 
       {/* ========================================================================= */}
@@ -807,6 +872,9 @@ export const ClinicalPortalView: React.FC<ClinicalPortalViewProps> = ({
           onAddNewPatient={() => setActiveSubTab('add_patient_eval')}
           anamnesisData={anamnesisData}
           evaluationsData={evaluationsData}
+          adaptiveWeeklyPlans={adaptiveWeeklyPlans}
+          onSaveAdaptivePlan={onSaveAdaptiveWeeklyPlan}
+          onOpenProgressReport={() => setActiveSubTab('progress_report')}
           clinicianName={profName}
           clinicianSpecialty={profSpecialty}
           clinicianInstitution={profInstitution}
@@ -814,7 +882,7 @@ export const ClinicalPortalView: React.FC<ClinicalPortalViewProps> = ({
       )}
 
       {/* ========================================================================= */}
-      {/* VISTA 4: Inteligencia Clínica, Nutrición de Datos & Tendencias del Nicho   */}
+      {/* VISTA 8: Inteligencia Clínica, Nutrición de Datos & Tendencias del Nicho   */}
       {/* ========================================================================= */}
       {activeSubTab === 'niche_trends' && (
         <NicheTrendsAndIntelligenceHub
@@ -823,15 +891,30 @@ export const ClinicalPortalView: React.FC<ClinicalPortalViewProps> = ({
           evaluationsData={evaluationsData}
           progressNotes={progressNotes}
           comprehensiveReports={comprehensiveReports}
+          progressReports={progressReports}
+          adaptiveWeeklyPlans={adaptiveWeeklyPlans}
+          workshopGroups={workshopGroups}
+          workshopParticipants={workshopParticipants}
+          workshopSessions={workshopSessions}
           sessionHistory={sessionHistory}
         />
       )}
 
       {/* ========================================================================= */}
-      {/* VISTA 5: Marketing, Derivadores, CRM y Crecimiento del Negocio (Kinesfera) */}
+      {/* VISTA 9: Marketing, Derivadores, CRM y Crecimiento del Negocio (Kinesfera) */}
       {/* ========================================================================= */}
       {activeSubTab === 'marketing_growth' && (
-        <MarketingBusinessHub />
+        <MarketingBusinessHub
+          patients={patients}
+          anamnesisData={anamnesisData}
+          evaluationsData={evaluationsData}
+          progressNotes={progressNotes}
+          progressReports={progressReports}
+          adaptiveWeeklyPlans={adaptiveWeeklyPlans}
+          workshopGroups={workshopGroups}
+          workshopParticipants={workshopParticipants}
+          workshopSessions={workshopSessions}
+        />
       )}
 
       {/* Edit Clinician Profile Modal */}
@@ -944,16 +1027,16 @@ export const ClinicalPortalView: React.FC<ClinicalPortalViewProps> = ({
               </div>
               <div>
                 <h3 className="font-bold text-slate-900 text-base">
-                  ¿Comenzar desde 0 y eliminar pacientes?
+                  ¿Comenzar desde 0 y eliminar usuarios?
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Esta acción reiniciará la base de datos eliminando todos los pacientes anteriores.
+                  Esta acción reiniciará la base de datos eliminando todos los usuarios anteriores.
                 </p>
               </div>
             </div>
 
             <p className="text-xs text-slate-600 leading-relaxed bg-slate-50 p-3.5 rounded-xl border border-slate-200">
-              Se eliminarán las fichas de pacientes, notas de progreso y evaluaciones anteriores para que puedas ingresar tus pacientes y casos clínicos desde cero de forma completamente limpia.
+              Se eliminarán las fichas de usuarios, notas de progreso y evaluaciones anteriores para que puedas ingresar tus usuarios y casos clínicos desde cero de forma completamente limpia.
             </p>
 
             <div className="flex items-center justify-end gap-2.5 pt-2">
@@ -1018,11 +1101,11 @@ export const ClinicalPortalView: React.FC<ClinicalPortalViewProps> = ({
                     <span>1. Exportar Respaldo Completo (.json)</span>
                   </strong>
                   <span className="text-[10px] font-semibold text-slate-500 bg-white px-2 py-0.5 rounded-md border border-slate-200">
-                    {patients.length} {patients.length === 1 ? 'paciente' : 'pacientes'}
+                    {patients.length} {patients.length === 1 ? 'usuario' : 'usuarios'}
                   </span>
                 </div>
                 <p className="text-slate-500 leading-relaxed text-[11px]">
-                  Descarga un archivo JSON cifrado local con todos los pacientes, anamnesis, evaluaciones neuromotoras (HINE, Da Fonseca, Arnaiz, SPM-2), notas de evolución y estados de pago.
+                  Descarga un archivo JSON cifrado local con todos los usuarios, anamnesis, evaluaciones neuromotoras (HINE, Da Fonseca, Arnaiz, SPM-2), notas de evolución y estados de pago.
                 </p>
                 <button
                   type="button"

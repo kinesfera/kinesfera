@@ -515,7 +515,7 @@ export const INITIAL_ANAMNESIS: Record<string, PatientAnamnesis> = {
     problemNoticedWhen: 'Familia consulta para optimizar coordinación, equilibrio y juego motor adaptado',
     specialistsVisited: 'Pediatra de cabecera',
     previousTreatments: 'Control de niño sano',
-    familyExpectations: 'Favorecer autonomía, integración sensorio-motriz y juego activo con sentido',
+    familyExpectations: 'Favorecer autonomía, psicomotricidad y juego activo con sentido',
     pregnancyHistory: 'Embarazo controlado sin complicaciones',
     gestationalAgeWeeks: '39 semanas',
     birthWeightGrams: '3350 g',
@@ -634,7 +634,7 @@ export const INITIAL_CLINICAL_EVALUATIONS: Record<string, ClinicalEvaluations> =
     },
     functionalDiagnosisCIF: 'Blaz presenta adecuado potencial de desarrollo psicomotor con necesidad de estimulación kinésica orientada al ajuste vestibular-propioceptivo, equilibrio dinámico y coordinación bimanual.',
     therapeuticGoalsShortTerm: '1. Consolidar equilibrio dinámico monopodal y salto sobre obstáculos.\n2. Fortalecer control postural del tronco y disociación de cinturas en juegos de suelo.',
-    therapeuticGoalsLongTerm: '1. Lograr integración sensorio-motriz óptima para actividades lúdicas grupales.\n2. Afianzar praxias globales y finas con autonomía e iniciativa en el entorno escolar.',
+    therapeuticGoalsLongTerm: '1. Lograr psicomotricidad óptima para actividades lúdicas grupales.\n2. Afianzar praxias globales y finas con autonomía e iniciativa en el entorno escolar.',
     treatmentPlan: 'Sesiones kinésicas lúdicas y psicomotrices semanales de 45 minutos basadas en el concepto Kinesfera (juego con sentido).',
     homeRecommendations: 'Promover juego al aire libre, circuitos motores con cojines, gateo y trepa supervisada en casa.',
     schoolRecommendations: 'Favorecer pausas activas motrices, permitir cambios de postura y felicitar sus logros de interacción motriz.'

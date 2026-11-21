@@ -1,9 +1,18 @@
 import React from 'react';
-import { CranialMeasurements, DaFonsecaBPM, SensoryProcessingMeasureSPM2 } from '../types';
-import { HelpCircle, CheckCircle2, TrendingDown, ArrowRight } from 'lucide-react';
+import {
+  CranialMeasurements,
+  DaFonsecaBPM,
+  SensoryProcessingMeasureSPM2,
+  HammersmithHINE,
+  HineEvaluationRecord
+} from '../types';
+import { evaluateCranialMeasurements, formatDecimalES } from '../utils/cranialHelper';
+import { evaluateHINE } from '../utils/hineHelper';
+import { formatDateDMY } from '../utils/ageHelper';
+import { HelpCircle } from 'lucide-react';
 
 // ============================================================================
-// 1. BARRAS AGRUPADAS: D1 vs D2 Inicial y Final con Línea de Simetría
+// 1. BARRAS AGRUPADAS: D1 vs D2 Inicial y Final (solo si existen datos reales)
 // ============================================================================
 interface CranialSymmetryBarsProps {
   cranial: CranialMeasurements;
@@ -11,74 +20,68 @@ interface CranialSymmetryBarsProps {
 }
 
 export const CranialSymmetryBarsChart: React.FC<CranialSymmetryBarsProps> = ({ cranial, className = '' }) => {
-  const d1Init = cranial.d1Mm ?? 145;
-  const d2Init = cranial.d2Mm ?? 132;
-  const d1Final = cranial.finalD1Mm ?? cranial.intermediateD1Mm ?? 139;
-  const d2Final = cranial.finalD2Mm ?? cranial.intermediateD2Mm ?? 136;
+  if (cranial.d1Mm === undefined || cranial.d2Mm === undefined) return null;
 
-  const maxVal = Math.max(d1Init, d2Init, d1Final, d2Final, 150) + 10;
-  const minVal = 100;
-  const range = maxVal - minVal;
+  const d1Init = cranial.d1Mm;
+  const d2Init = cranial.d2Mm;
+  const d1Final = cranial.finalD1Mm ?? cranial.intermediateD1Mm;
+  const d2Final = cranial.finalD2Mm ?? cranial.intermediateD2Mm;
+  const hasFollowUp = d1Final !== undefined && d2Final !== undefined;
 
-  const getH = (val: number) => Math.max(10, ((val - minVal) / range) * 120);
+  const vals = [d1Init, d2Init, ...(hasFollowUp ? [d1Final!, d2Final!] : [])];
+  const maxVal = Math.max(...vals, 150) + 10;
+  const minVal = Math.min(...vals, 100) - 10;
+  const range = Math.max(20, maxVal - minVal);
+  const getH = (val: number) => Math.max(12, ((val - minVal) / range) * 115);
 
   return (
     <div className={`bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs space-y-3 ${className}`}>
       <div className="flex items-center justify-between border-b border-slate-100 pb-2">
         <h4 className="text-xs sm:text-sm font-black text-slate-900 uppercase tracking-wide">
-          Diagonales Craneales: D1 vs D2 (Inicial vs. Final)
+          Diagonales Craneales: D1 vs D2
         </h4>
         <span className="text-[10px] sm:text-xs font-bold px-2 py-0.5 rounded-full bg-sky-100 text-sky-800">
           Simetría de Bóveda
         </span>
       </div>
 
-      {/* SVG Bar Chart */}
       <div className="w-full overflow-x-auto py-2">
         <svg viewBox="0 0 460 170" className="w-full max-w-md mx-auto select-none">
-          {/* Symmetry reference line */}
           <line x1="50" y1="50" x2="430" y2="50" stroke="#00a8b5" strokeWidth="1.5" strokeDasharray="4,4" />
-          <text x="435" y="54" fontSize="9" fontWeight="700" fill="#00a8b5">Línea de Simetría Ideal</text>
+          <text x="435" y="54" fontSize="9" fontWeight="700" fill="#00a8b5">Referencia Simetría</text>
 
-          {/* Group 1: Evaluación Inicial */}
-          <g transform="translate(90, 0)">
+          <g transform={hasFollowUp ? 'translate(90, 0)' : 'translate(185, 0)'}>
             <text x="45" y="160" textAnchor="middle" fontSize="11" fontWeight="700" fill="#334155">Inicial</text>
-            
-            {/* D1 Bar */}
             <rect x="10" y={140 - getH(d1Init)} width="30" height={getH(d1Init)} rx="4" fill="#0284c7" />
             <text x="25" y={135 - getH(d1Init)} textAnchor="middle" fontSize="10" fontWeight="800" fill="#0284c7">{d1Init} mm</text>
             <text x="25" y="148" textAnchor="middle" fontSize="9" fontWeight="600" fill="#64748b">D1</text>
 
-            {/* D2 Bar */}
             <rect x="48" y={140 - getH(d2Init)} width="30" height={getH(d2Init)} rx="4" fill="#38bdf8" />
             <text x="63" y={135 - getH(d2Init)} textAnchor="middle" fontSize="10" fontWeight="800" fill="#0284c7">{d2Init} mm</text>
             <text x="63" y="148" textAnchor="middle" fontSize="9" fontWeight="600" fill="#64748b">D2</text>
           </g>
 
-          {/* Group 2: Evaluación Final / Seguimiento */}
-          <g transform="translate(250, 0)">
-            <text x="45" y="160" textAnchor="middle" fontSize="11" fontWeight="700" fill="#047857">Actual / Final</text>
-            
-            {/* D1 Bar */}
-            <rect x="10" y={140 - getH(d1Final)} width="30" height={getH(d1Final)} rx="4" fill="#059669" />
-            <text x="25" y={135 - getH(d1Final)} textAnchor="middle" fontSize="10" fontWeight="800" fill="#059669">{d1Final} mm</text>
-            <text x="25" y="148" textAnchor="middle" fontSize="9" fontWeight="600" fill="#64748b">D1</text>
+          {hasFollowUp && (
+            <g transform="translate(250, 0)">
+              <text x="45" y="160" textAnchor="middle" fontSize="11" fontWeight="700" fill="#047857">Actual / Final</text>
+              <rect x="10" y={140 - getH(d1Final!)} width="30" height={getH(d1Final!)} rx="4" fill="#059669" />
+              <text x="25" y={135 - getH(d1Final!)} textAnchor="middle" fontSize="10" fontWeight="800" fill="#059669">{d1Final} mm</text>
+              <text x="25" y="148" textAnchor="middle" fontSize="9" fontWeight="600" fill="#64748b">D1</text>
 
-            {/* D2 Bar */}
-            <rect x="48" y={140 - getH(d2Final)} width="30" height={getH(d2Final)} rx="4" fill="#34d399" />
-            <text x="63" y={135 - getH(d2Final)} textAnchor="middle" fontSize="10" fontWeight="800" fill="#059669">{d2Final} mm</text>
-            <text x="63" y="148" textAnchor="middle" fontSize="9" fontWeight="600" fill="#64748b">D2</text>
-          </g>
+              <rect x="48" y={140 - getH(d2Final!)} width="30" height={getH(d2Final!)} rx="4" fill="#34d399" />
+              <text x="63" y={135 - getH(d2Final!)} textAnchor="middle" fontSize="10" fontWeight="800" fill="#059669">{d2Final} mm</text>
+              <text x="63" y="148" textAnchor="middle" fontSize="9" fontWeight="600" fill="#64748b">D2</text>
+            </g>
+          )}
         </svg>
       </div>
 
-      {/* Frase para padres */}
       <div className="bg-sky-50 border border-sky-200/80 rounded-xl p-3 flex items-start gap-2.5 text-xs text-slate-700">
         <HelpCircle className="w-4 h-4 text-sky-600 shrink-0 mt-0.5" />
         <div>
           <strong className="text-sky-950 block font-bold mb-0.5">¿Qué significa esto?</strong>
           <span>
-            Muestra cómo las dos diagonales de la cabeza se van igualando con el tratamiento. Cuando ambas barras tienen casi la misma altura, la cabecita recupera su forma redondeada y armónica.
+            Compara ambas diagonales de la bóveda craneal. Cuanto más parecidas son las barras de D1 y D2, mayor es la simetría craneal alcanzada.
           </span>
         </div>
       </div>
@@ -87,7 +90,7 @@ export const CranialSymmetryBarsChart: React.FC<CranialSymmetryBarsProps> = ({ c
 };
 
 // ============================================================================
-// 2. LÍNEA: Diferencia Craneal (mm) por Evaluación
+// 2. LÍNEA: Diferencia Craneal (mm) por Evaluación real
 // ============================================================================
 interface CranialDifferenceLineProps {
   cranial: CranialMeasurements;
@@ -95,54 +98,61 @@ interface CranialDifferenceLineProps {
 }
 
 export const CranialDifferenceLineChart: React.FC<CranialDifferenceLineProps> = ({ cranial, className = '' }) => {
-  const initDif = cranial.differenceMm ?? Math.abs((cranial.d1Mm ?? 145) - (cranial.d2Mm ?? 132));
-  const interDif = cranial.intermediateDifferenceMm ?? 7;
-  const finalDif = cranial.finalDifferenceMm ?? 3;
+  const initEval = evaluateCranialMeasurements(cranial, 'initial');
+  const interEval = evaluateCranialMeasurements(cranial, 'intermediate');
+  const finalEval = evaluateCranialMeasurements(cranial, 'final');
 
-  const points = [
-    { label: 'Inicial', val: initDif },
-    { label: 'Intermedia (Sesión 5)', val: interDif },
-    { label: 'Final (Sesión 10)', val: finalDif }
+  if (initEval.differenceMm === null) return null;
+
+  const stages: Array<{ label: string; val: number; x: number; color: string }> = [
+    { label: 'Inicial', val: initEval.differenceMm, x: 90, color: initEval.differenceMm < 3 ? '#10b981' : initEval.differenceMm <= 10 ? '#f59e0b' : '#ef4444' }
   ];
+  if (interEval.differenceMm !== null) {
+    stages.push({ label: 'Intermedia', val: interEval.differenceMm, x: 230, color: '#f59e0b' });
+  }
+  if (finalEval.differenceMm !== null) {
+    stages.push({ label: 'Final', val: finalEval.differenceMm, x: stages.length === 1 ? 250 : 370, color: '#10b981' });
+  }
+
+  const maxDiff = Math.max(...stages.map(s => s.val), 15);
+  const getY = (v: number) => 126 - Math.min(96, (v / maxDiff) * 90);
+  const pathD = stages.map((s, i) => `${i === 0 ? 'M' : 'L'} ${s.x} ${getY(s.val)}`).join(' ');
 
   return (
     <div className={`bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs space-y-3 ${className}`}>
       <div className="flex items-center justify-between border-b border-slate-100 pb-2">
         <h4 className="text-xs sm:text-sm font-black text-slate-900 uppercase tracking-wide">
-          Evolución de Asimetría Craneal (|D1 - D2| en mm)
+          Asimetría Craneal (|D1 - D2| en mm)
         </h4>
         <span className="text-[10px] sm:text-xs font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
-          Objetivo: &lt; 5 mm
+          Normal: &lt; 3 mm
         </span>
       </div>
 
       <div className="w-full overflow-x-auto py-2">
         <svg viewBox="0 0 460 160" className="w-full max-w-md mx-auto select-none">
-          {/* Green Safe Zone (< 5 mm) */}
-          <rect x="50" y="95" width="370" height="35" fill="#ecfdf5" rx="4" />
-          <text x="425" y="115" fontSize="9" fontWeight="700" fill="#059669" textAnchor="end">Zona Normal (&lt;5 mm)</text>
-
-          {/* Reference Axis */}
+          <rect x="50" y="102" width="370" height="28" fill="#ecfdf5" rx="4" />
+          <text x="415" y="120" fontSize="9" fontWeight="700" fill="#059669" textAnchor="end">Zona Normal (&lt; 3 mm)</text>
           <line x1="50" y1="130" x2="420" y2="130" stroke="#cbd5e1" strokeWidth="1" />
 
-          {/* Data Points and Curve */}
-          {/* P1: (90, 40), P2: (230, 80), P3: (370, 108) */}
-          <path d="M 90 40 L 230 80 L 370 108" fill="none" stroke="#0284c7" strokeWidth="3" strokeLinecap="round" />
+          {stages.length > 1 && (
+            <path d={pathD} fill="none" stroke="#0284c7" strokeWidth="3" strokeLinecap="round" />
+          )}
 
-          {/* Point 1 */}
-          <circle cx="90" cy="40" r="5.5" fill="#ef4444" stroke="#ffffff" strokeWidth="2" />
-          <text x="90" y="30" textAnchor="middle" fontSize="10" fontWeight="800" fill="#b91c1c">{initDif} mm</text>
-          <text x="90" y="148" textAnchor="middle" fontSize="10" fontWeight="600" fill="#64748b">Inicial</text>
-
-          {/* Point 2 */}
-          <circle cx="230" cy="80" r="5.5" fill="#f59e0b" stroke="#ffffff" strokeWidth="2" />
-          <text x="230" y="70" textAnchor="middle" fontSize="10" fontWeight="800" fill="#b45309">{interDif} mm</text>
-          <text x="230" y="148" textAnchor="middle" fontSize="10" fontWeight="600" fill="#64748b">Intermedia</text>
-
-          {/* Point 3 */}
-          <circle cx="370" cy="108" r="5.5" fill="#10b981" stroke="#ffffff" strokeWidth="2" />
-          <text x="370" y="100" textAnchor="middle" fontSize="10" fontWeight="800" fill="#047857">{finalDif} mm</text>
-          <text x="370" y="148" textAnchor="middle" fontSize="10" fontWeight="700" fill="#047857">Final</text>
+          {stages.map((st, idx) => {
+            const cy = getY(st.val);
+            return (
+              <g key={idx}>
+                <circle cx={st.x} cy={cy} r="5.5" fill={st.color} stroke="#ffffff" strokeWidth="2" />
+                <text x={st.x} y={cy - 10} textAnchor="middle" fontSize="10" fontWeight="800" fill="#0f172a">
+                  {formatDecimalES(st.val, 1)} mm
+                </text>
+                <text x={st.x} y="148" textAnchor="middle" fontSize="10" fontWeight="700" fill="#475569">
+                  {st.label}
+                </text>
+              </g>
+            );
+          })}
         </svg>
       </div>
 
@@ -151,7 +161,7 @@ export const CranialDifferenceLineChart: React.FC<CranialDifferenceLineProps> = 
         <div>
           <strong className="text-sky-950 block font-bold mb-0.5">¿Qué significa esto?</strong>
           <span>
-            Mide la asimetría de la cabeza en milímetros. La curva descendente muestra que la diferencia entre ambos lados se redujo progresivamente desde 13 mm (moderada) hasta alcanzar la zona normal (3 mm).
+            Mide la diferencia real registrada entre diagonales craneales ({formatDecimalES(initEval.differenceMm, 1)} mm inicialmente). Valores más cercanos a la franja verde indican mayor simetría craneal.
           </span>
         </div>
       </div>
@@ -160,7 +170,7 @@ export const CranialDifferenceLineChart: React.FC<CranialDifferenceLineProps> = 
 };
 
 // ============================================================================
-// 3. ÍNDICE CEFALOMÉTRICO: %(BP/AP) por Evaluación
+// 3. ÍNDICE CEFÁLICO: %(BP/AP) recalculado siempre desde AP y BP
 // ============================================================================
 interface CephalicIndexProps {
   cranial: CranialMeasurements;
@@ -168,41 +178,98 @@ interface CephalicIndexProps {
 }
 
 export const CephalicIndexChart: React.FC<CephalicIndexProps> = ({ cranial, className = '' }) => {
-  const initIdx = cranial.cephalicIndex ?? 88.1;
-  const finalIdx = 85.5; // Normalized closer to 85%
+  const initEval = evaluateCranialMeasurements(cranial, 'initial');
+  const interEval = evaluateCranialMeasurements(cranial, 'intermediate');
+  const finalEval = evaluateCranialMeasurements(cranial, 'final');
+
+  if (initEval.cephalicIndex === null) return null;
+
+  const bars = [
+    {
+      label: 'Inicial',
+      ci: initEval.cephalicIndex,
+      formatted: initEval.formattedIndex,
+      classLabel: initEval.classification.label,
+      color: initEval.classification.colorHex
+    }
+  ];
+
+  if (interEval.cephalicIndex !== null) {
+    bars.push({
+      label: 'Intermedia',
+      ci: interEval.cephalicIndex,
+      formatted: interEval.formattedIndex,
+      classLabel: interEval.classification.label,
+      color: interEval.classification.colorHex
+    });
+  }
+
+  if (finalEval.cephalicIndex !== null) {
+    bars.push({
+      label: 'Final',
+      ci: finalEval.cephalicIndex,
+      formatted: finalEval.formattedIndex,
+      classLabel: finalEval.classification.label,
+      color: finalEval.classification.colorHex
+    });
+  }
+
+  // Escala vertical 50% a 115% -> y=118 (base 50%) a y=22 (top 115%)
+  const ciToY = (ciVal: number) => {
+    const clamped = Math.max(50, Math.min(115, ciVal));
+    return 118 - ((clamped - 50) / 65) * 96;
+  };
+  const y85 = ciToY(85);
+  const y75 = ciToY(75);
 
   return (
     <div className={`bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs space-y-3 ${className}`}>
       <div className="flex items-center justify-between border-b border-slate-100 pb-2">
         <h4 className="text-xs sm:text-sm font-black text-slate-900 uppercase tracking-wide">
-          Proporción Craneal: Índice Cefalométrico (%)
+          Proporción Craneal: Índice Cefálico (%)
         </h4>
-        <span className="text-[10px] sm:text-xs font-bold px-2 py-0.5 rounded-full bg-blue-100 text-blue-800">
-          Rango Normal: 75% - 85%
+        <span className="text-[10px] sm:text-xs font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+          Normal: 75,0% - 85,0%
         </span>
       </div>
 
       <div className="w-full overflow-x-auto py-2">
-        <svg viewBox="0 0 460 150" className="w-full max-w-md mx-auto select-none">
-          {/* Normal Zone (75-85%) */}
-          <rect x="70" y="60" width="320" height="35" fill="#f0fdf4" stroke="#86efac" strokeWidth="1" rx="4" />
-          <text x="380" y="82" fontSize="9" fontWeight="700" fill="#166534" textAnchor="end">Zona Normal (75% - 85%)</text>
+        <svg viewBox="0 0 460 158" className="w-full max-w-md mx-auto select-none">
+          {/* Franja Normal (75,0% a 85,0%) */}
+          <rect
+            x="60"
+            y={y85}
+            width="340"
+            height={y75 - y85}
+            fill="#f0fdf4"
+            stroke="#86efac"
+            strokeWidth="1"
+            rx="4"
+          />
+          <text x="395" y={(y85 + y75) / 2 + 3} fontSize="8.5" fontWeight="700" fill="#166534" textAnchor="end">
+            Normal (75,0% - 85,0%)
+          </text>
+          <line x1="60" y1="118" x2="400" y2="118" stroke="#cbd5e1" strokeWidth="1" />
 
-          {/* Initial Value Bar */}
-          <g transform="translate(130, 0)">
-            <rect x="0" y="30" width="45" height="85" rx="4" fill="#f59e0b" />
-            <text x="22" y="24" textAnchor="middle" fontSize="10" fontWeight="800" fill="#b45309">{initIdx}%</text>
-            <text x="22" y="130" textAnchor="middle" fontSize="10" fontWeight="600" fill="#475569">Inicial</text>
-            <text x="22" y="142" textAnchor="middle" fontSize="8" fill="#64748b">Braquicefalia leve</text>
-          </g>
-
-          {/* Final Value Bar */}
-          <g transform="translate(270, 0)">
-            <rect x="0" y="42" width="45" height="73" rx="4" fill="#10b981" />
-            <text x="22" y="36" textAnchor="middle" fontSize="10" fontWeight="800" fill="#047857">{finalIdx}%</text>
-            <text x="22" y="130" textAnchor="middle" fontSize="10" fontWeight="700" fill="#047857">Final</text>
-            <text x="22" y="142" textAnchor="middle" fontSize="8" fill="#059669">Evolución favorable</text>
-          </g>
+          {bars.map((bar, idx) => {
+            const xBase = bars.length === 1 ? 208 : bars.length === 2 ? (idx === 0 ? 135 : 275) : 95 + idx * 115;
+            const barY = ciToY(bar.ci);
+            const barH = Math.max(8, 118 - barY);
+            return (
+              <g key={bar.label} transform={`translate(${xBase}, 0)`}>
+                <rect x="0" y={barY} width="44" height={barH} rx="4" fill={bar.color} />
+                <text x="22" y={Math.max(12, barY - 6)} textAnchor="middle" fontSize="10" fontWeight="800" fill={bar.color}>
+                  {bar.formatted}
+                </text>
+                <text x="22" y="133" textAnchor="middle" fontSize="10" fontWeight="700" fill="#334155">
+                  {bar.label}
+                </text>
+                <text x="22" y="146" textAnchor="middle" fontSize="8" fontWeight="700" fill={bar.color}>
+                  {bar.classLabel}
+                </text>
+              </g>
+            );
+          })}
         </svg>
       </div>
 
@@ -211,7 +278,7 @@ export const CephalicIndexChart: React.FC<CephalicIndexProps> = ({ cranial, clas
         <div>
           <strong className="text-sky-950 block font-bold mb-0.5">¿Qué significa esto?</strong>
           <span>
-            Indica la proporción entre el ancho y el largo de la cabecita. El valor ideal está entre 75% y 85%. Con el posicionamiento y los ejercicios se evitó el aplanamiento posterior, favoreciendo un crecimiento armónico.
+            Índice cefálico calculado automáticamente desde AP ({cranial.apMm} mm) y BP ({cranial.bpMm} mm): <strong>{initEval.formattedIndex}</strong> — <strong>{initEval.classification.label}</strong>. {initEval.classification.description}
           </span>
         </div>
       </div>
@@ -220,7 +287,7 @@ export const CephalicIndexChart: React.FC<CephalicIndexProps> = ({ cranial, clas
 };
 
 // ============================================================================
-// 4. RANGOS DE MOVIMIENTO CERVICAL (Grados) Derecha vs Izquierda
+// 4. RANGOS DE MOVIMIENTO CERVICAL (Solo si se registraron mediciones reales)
 // ============================================================================
 interface CervicalRomProps {
   cranial: CranialMeasurements;
@@ -228,10 +295,18 @@ interface CervicalRomProps {
 }
 
 export const CervicalRomBarsChart: React.FC<CervicalRomProps> = ({ cranial, className = '' }) => {
-  const rInit = cranial.cervicalRomRightDegInitial ?? 80;
-  const lInit = cranial.cervicalRomLeftDegInitial ?? 45;
-  const rFinal = cranial.cervicalRomRightDegFinal ?? 85;
-  const lFinal = cranial.cervicalRomLeftDegFinal ?? 80;
+  if (
+    cranial.cervicalRomRightDegInitial === undefined &&
+    cranial.cervicalRomLeftDegInitial === undefined
+  ) {
+    return null;
+  }
+
+  const rInit = cranial.cervicalRomRightDegInitial ?? 0;
+  const lInit = cranial.cervicalRomLeftDegInitial ?? 0;
+  const rFinal = cranial.cervicalRomRightDegFinal;
+  const lFinal = cranial.cervicalRomLeftDegFinal;
+  const hasFinal = rFinal !== undefined || lFinal !== undefined;
 
   return (
     <div className={`bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs space-y-3 ${className}`}>
@@ -246,43 +321,141 @@ export const CervicalRomBarsChart: React.FC<CervicalRomProps> = ({ cranial, clas
 
       <div className="w-full overflow-x-auto py-2">
         <svg viewBox="0 0 460 160" className="w-full max-w-md mx-auto select-none">
-          {/* Reference line 80 deg */}
           <line x1="50" y1="50" x2="420" y2="50" stroke="#10b981" strokeWidth="1.5" strokeDasharray="3,3" />
           <text x="425" y="53" fontSize="9" fontWeight="700" fill="#059669">Meta: 80° - 90°</text>
 
-          {/* Initial Group */}
-          <g transform="translate(80, 0)">
+          <g transform={hasFinal ? 'translate(80, 0)' : 'translate(180, 0)'}>
             <text x="45" y="150" textAnchor="middle" fontSize="11" fontWeight="700" fill="#334155">Inicial</text>
-            <rect x="10" y={130 - (rInit / 90) * 85} width="30" height={(rInit / 90) * 85} rx="4" fill="#0284c7" />
+            <rect x="10" y={130 - (rInit / 90) * 85} width="30" height={Math.max(4, (rInit / 90) * 85)} rx="4" fill="#0284c7" />
             <text x="25" y={125 - (rInit / 90) * 85} textAnchor="middle" fontSize="10" fontWeight="800" fill="#0284c7">{rInit}°</text>
             <text x="25" y="140" textAnchor="middle" fontSize="8" fill="#64748b">Derecha</text>
 
-            <rect x="48" y={130 - (lInit / 90) * 85} width="30" height={(lInit / 90) * 85} rx="4" fill="#f87171" />
-            <text x="63" y={125 - (lInit / 90) * 85} textAnchor="middle" fontSize="10" fontWeight="800" fill="#dc2626">{lInit}°</text>
-            <text x="63" y="140" textAnchor="middle" fontSize="8" fill="#dc2626">Izq. (Limitado)</text>
+            <rect x="48" y={130 - (lInit / 90) * 85} width="30" height={Math.max(4, (lInit / 90) * 85)} rx="4" fill="#f59e0b" />
+            <text x="63" y={125 - (lInit / 90) * 85} textAnchor="middle" fontSize="10" fontWeight="800" fill="#b45309">{lInit}°</text>
+            <text x="63" y="140" textAnchor="middle" fontSize="8" fill="#64748b">Izquierda</text>
           </g>
 
-          {/* Final Group */}
-          <g transform="translate(250, 0)">
-            <text x="45" y="150" textAnchor="middle" fontSize="11" fontWeight="700" fill="#047857">Actual / Final</text>
-            <rect x="10" y={130 - (rFinal / 90) * 85} width="30" height={(rFinal / 90) * 85} rx="4" fill="#059669" />
-            <text x="25" y={125 - (rFinal / 90) * 85} textAnchor="middle" fontSize="10" fontWeight="800" fill="#059669">{rFinal}°</text>
-            <text x="25" y="140" textAnchor="middle" fontSize="8" fill="#64748b">Derecha</text>
+          {hasFinal && (
+            <g transform="translate(250, 0)">
+              <text x="45" y="150" textAnchor="middle" fontSize="11" fontWeight="700" fill="#047857">Final</text>
+              <rect x="10" y={130 - ((rFinal ?? rInit) / 90) * 85} width="30" height={Math.max(4, ((rFinal ?? rInit) / 90) * 85)} rx="4" fill="#059669" />
+              <text x="25" y={125 - ((rFinal ?? rInit) / 90) * 85} textAnchor="middle" fontSize="10" fontWeight="800" fill="#059669">{rFinal ?? rInit}°</text>
+              <text x="25" y="140" textAnchor="middle" fontSize="8" fill="#64748b">Derecha</text>
 
-            <rect x="48" y={130 - (lFinal / 90) * 85} width="30" height={(lFinal / 90) * 85} rx="4" fill="#10b981" />
-            <text x="63" y={125 - (lFinal / 90) * 85} textAnchor="middle" fontSize="10" fontWeight="800" fill="#059669">{lFinal}°</text>
-            <text x="63" y="140" textAnchor="middle" fontSize="8" fill="#059669">Izq. (Recuperado)</text>
-          </g>
+              <rect x="48" y={130 - ((lFinal ?? lInit) / 90) * 85} width="30" height={Math.max(4, ((lFinal ?? lInit) / 90) * 85)} rx="4" fill="#10b981" />
+              <text x="63" y={125 - ((lFinal ?? lInit) / 90) * 85} textAnchor="middle" fontSize="10" fontWeight="800" fill="#059669">{lFinal ?? lInit}°</text>
+              <text x="63" y="140" textAnchor="middle" fontSize="8" fill="#059669">Izquierda</text>
+            </g>
+          )}
         </svg>
       </div>
+    </div>
+  );
+};
 
-      <div className="bg-sky-50 border border-sky-200/80 rounded-xl p-3 flex items-start gap-2.5 text-xs text-slate-700">
-        <HelpCircle className="w-4 h-4 text-sky-600 shrink-0 mt-0.5" />
+// ============================================================================
+// 5. GRÁFICO HINE: Dominios HINE (26 Ítems / 78 pts) + Comparativa de Fechas
+// ============================================================================
+interface HineEvaluationChartProps {
+  hine: HammersmithHINE;
+  history?: HineEvaluationRecord[];
+  className?: string;
+}
+
+export const HineEvaluationChart: React.FC<HineEvaluationChartProps> = ({
+  hine,
+  history = [],
+  className = ''
+}) => {
+  const summary = evaluateHINE(hine);
+  if (!summary.hasAnyData && history.length === 0) return null;
+
+  const sortedHistory = [...history].sort((a, b) =>
+    (a.evaluationDate || '').localeCompare(b.evaluationDate || '')
+  );
+
+  return (
+    <div className={`bg-white rounded-2xl border border-indigo-200 p-4 sm:p-5 shadow-xs space-y-4 ${className}`}>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
         <div>
-          <strong className="text-sky-950 block font-bold mb-0.5">¿Qué significa esto?</strong>
-          <span>
-            Compara cuánto puede girar el cuello hacia cada lado. Al inicio había una limitación hacia la izquierda (45°), que se recuperó exitosamente hasta los 80°, permitiéndole rotar la cabeza simétricamente hacia ambos lados.
-          </span>
+          <h4 className="text-xs sm:text-sm font-black text-indigo-950 uppercase tracking-wide">
+            Gráfico HINE por Dominios (Examen Neurológico Infantil Hammersmith)
+          </h4>
+          <p className="text-[11px] text-slate-500">
+            Puntaje máximo oficial: 78 puntos (26 ítems). Se muestra «Incompleto» si falta algún ítem.
+          </p>
+        </div>
+        <span className={`text-xs font-black px-3 py-1 rounded-full border ${
+          summary.isComplete
+            ? 'bg-indigo-100 text-indigo-900 border-indigo-300'
+            : 'bg-amber-100 text-amber-900 border-amber-300'
+        }`}>
+          Global: {summary.displayTotal}
+        </span>
+      </div>
+
+      {/* Barras de desempeño por dominio */}
+      <div className="space-y-2.5">
+        {summary.sectionList.map((sec) => {
+          const valForWidth = sec.score ?? sec.partialSum ?? 0;
+          const pct = Math.min(100, Math.round((valForWidth / sec.maxScore) * 100));
+          return (
+            <div key={sec.key} className="space-y-1 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="font-bold text-slate-800">{sec.title}</span>
+                <span className={`font-mono font-bold ${
+                  sec.isComplete ? 'text-indigo-800' : 'text-amber-700'
+                }`}>
+                  {sec.displayBadge}
+                </span>
+              </div>
+              <div className="w-full h-3 bg-slate-100 rounded-full overflow-hidden border border-slate-200">
+                {sec.answeredCount > 0 && (
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 ${
+                      sec.isComplete ? 'bg-indigo-600' : 'bg-amber-400'
+                    }`}
+                    style={{ width: `${pct}%` }}
+                  />
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Evolución por fecha si existen múltiples evaluaciones HINE guardadas */}
+      {sortedHistory.length > 1 && (
+        <div className="pt-3 border-t border-slate-100 space-y-2">
+          <strong className="text-xs font-black text-slate-800 block">
+            Evolución Longitudinal HINE ({sortedHistory.length} evaluaciones registradas):
+          </strong>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+            {sortedHistory.map((rec) => {
+              const recSum = evaluateHINE(rec.hine);
+              return (
+                <div key={rec.id} className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
+                  <span className="text-[10px] font-bold text-slate-500 block">
+                    {formatDateDMY(rec.evaluationDate)}
+                  </span>
+                  <strong className="text-sm font-mono text-indigo-900">
+                    {recSum.displayTotal}
+                  </strong>
+                  <span className="block text-[10px] font-semibold text-slate-600">
+                    {recSum.riskLabel}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      <div className="bg-indigo-50/70 border border-indigo-200/80 rounded-xl p-3 flex items-start gap-2.5 text-xs text-slate-700">
+        <HelpCircle className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
+        <div>
+          <strong className="text-indigo-950 block font-bold mb-0.5">¿Qué significa esto?</strong>
+          <span>{summary.clinicalMeaning}</span>
         </div>
       </div>
     </div>

@@ -76,6 +76,8 @@ export interface User {
   paymentMethodDefault?: PaymentMethod;
   sessionFee?: number;
   lastPaymentDate?: string;
+  // Intervalo configurable de informe de progreso (por defecto 10 sesiones)
+  progressReportIntervalSessions?: number;
 }
 
 export interface AnonymizedClinicalCase {
@@ -258,10 +260,19 @@ export type PaymentMethod =
   | 'Pendiente'
   | 'Bono Web';
 
+export type SessionPerformanceRating = 'Mejoró' | 'Se mantuvo' | 'Retrocedió';
+
+export interface SessionAreaOutcome {
+  area: string;
+  goalWorked?: string;
+  rating: SessionPerformanceRating;
+  observation?: string;
+}
+
 export interface ProgressNote {
   id: string;
   patientId: string;
-  date: string; // e.g. "07/28/2026" or YYYY-MM-DD
+  date: string; // e.g. "28-07-2026" or YYYY-MM-DD
   paymentMethod: PaymentMethod;
   paymentStatus?: 'Pagado' | 'Pendiente' | 'En convenio';
   amount?: number;
@@ -270,6 +281,11 @@ export interface ProgressNote {
   notes: string;
   professionalName?: string;
   createdAt?: string;
+  // Registro estructurado de cierre de sesión para Pauta Semanal Adaptativa
+  workedGoals?: string[];
+  areaOutcomes?: SessionAreaOutcome[];
+  sessionObservations?: string;
+  adaptivePlanId?: string;
 }
 
 export type LeadStatus = 
@@ -303,11 +319,15 @@ export interface CranialMeasurements {
   d2Mm?: number; // Diagonal 2
   differenceMm?: number; // |d1 - d2|
   cvaiPercent?: number; // Cranial Vault Asymmetry Index (%)
-  plagiocephalySeverity?: 'Normal (< 3 mm)' | 'Leve (3-10 mm)' | 'Moderada (10-12 mm)' | 'Severa (> 12 mm)';
+  plagiocephalySeverity?: string;
   apMm?: number; // Diámetro anteroposterior (mm)
   bpMm?: number; // Diámetro biparietal (mm) (PP)
+  intermediateApMm?: number;
+  intermediateBpMm?: number;
+  finalApMm?: number;
+  finalBpMm?: number;
   cephalicIndex?: number; // (BP / AP) * 100 (%)
-  brachycephalyClassification?: 'Dolicocefalia (< 75%)' | 'Mesocefalia / Normal (75-85%)' | 'Braquicefalia (> 85%)' | 'Braquicefalia Severa (> 90%)';
+  brachycephalyClassification?: string;
   headCircumferenceCm?: number;
   treatmentIndication?: string;
   
@@ -402,86 +422,133 @@ export interface CriticalCommunicationSkills {
 // EXAMEN NEUROLÓGICO INFANTIL DE HAMMERSMITH (HINE - VERSIÓN OFICIAL 78 PUNTOS)
 // ============================================================================
 export interface HammersmithHINE {
-  // SECCIÓN 1: EXAMEN NEUROLÓGICO (Puntuación de Optimalidad máx. 78 pts)
+  id?: string;
+  patientId?: string;
+  evaluationDate?: string; // Fecha de la evaluación HINE (YYYY-MM-DD)
+  evaluatorName?: string;
+  updatedAt?: string;
+
+  // SECCIÓN 1: EXAMEN NEUROLÓGICO (Puntuación de Optimalidad: 26 ítems, máx. 78 pts)
   
-  // 1. Pares Craneales (máx. 15 pts)
-  facialAnimation?: number; // Apariencia facial (0: Indiferente / 1: Cierra ojos pero pobre / 2: Intermedio / 3: Sonríe o reacciona)
-  eyeMovements?: number; // Movimientos oculares (0: Continuo desvío / 1: Intermitente / 2: Intermedio / 3: Conjugado normal)
-  visualFollow?: number; // Respuesta visual (0: No sigue / 1: Incompleto o asimétrico / 2: Intermedio / 3: Arco completo)
-  auditoryResponse?: number; // Respuesta auditiva (0: Sin respuesta / 1: Dudosa / asimétrica / 2: Intermedio / 3: Reacciona ambos lados)
-  suckSwallow?: number; // Chupa/tragado (0: Sin reflejo / 1: Mal chupete/tragar / 2: Intermedio / 3: Buen chupete y deglución)
-  cranialNervesSubtotal?: number; // máx 15
+  // 1. Pares Craneales (5 ítems, máx. 15 pts)
+  facialAppearance?: number; // Expresión facial (0-3)
+  eyeMovements?: number; // Movimientos oculares (0-3)
+  auditoryResponse?: number; // Respuesta auditiva (0-3)
+  visualResponse?: number; // Respuesta visual (0-3)
+  suckingSwallowing?: number; // Succión / Deglución (0-3)
+  // Campos legacy opcionales de solo lectura
+  facialAnimation?: number;
+  visualFollow?: number;
+  suckSwallow?: number;
+  cranialNervesScore?: number; // máx 15 (null/undefined si incompleto)
+  cranialNervesSubtotal?: number;
 
-  // 2. Postura (máx. 18 pts)
-  headPosture?: number; // Cabeza en sentado (0: Notablemente hacia un lado/atrás/adelante / 1: Ligera desviación / 2: Intermedio / 3: Recta en línea media)
-  trunkPosture?: number; // Tronco en sentado (0: Muy redondeado/bamboleante / 1: Ligeramente curvado / 2: Intermedio / 3: Recto)
-  armPosture?: number; // Brazos en reposo (0: Marcada rot. interna/externa o distónica / 1: Ligera rotación / 2: Intermedio / 3: Neutro recto/semiflexionado)
-  handsPosture?: number; // Manos (0: Persistente pulgar aducido / empuñado / 1: Intermitente / 2: Intermedio / 3: Manos abiertas)
-  legPosture?: number; // Piernas sentado (0: Incapaz de sentarse erguido / 1: Espalda recta con rodillas flex 15-20° / 2: Intermedio / 3: Espalda recta piernas rectas/semiflexionadas)
-  legsSupineProne?: number; // Piernas en decúbito supino / pie (0: Marcada rotación / contracturas / 1: Ligera rotación interna/externa / 2: Intermedio / 3: Posición neutra)
-  feetPosture?: number; // Pies en supino / bipedestación (0: Marcada rotación o persistente puntillas / 1: Leve o intermitente / 2: Intermedio / 3: Central en neutro, dedos rectos)
-  postureSubtotal?: number; // máx 18
+  // 2. Postura (6 ítems oficiales, máx. 18 pts)
+  headPosture?: number; // Cabeza en sentado (0-3)
+  trunkPosture?: number; // Tronco en sentado (0-3)
+  armsPosture?: number; // Brazos en reposo (0-3)
+  handsPosture?: number; // Manos (0-3)
+  legPosture?: number; // Piernas (en sedente y supino) (0-3)
+  feetPosture?: number; // Pies (0-3)
+  /** @deprecated Consolidado en legPosture ("Piernas en sedente y supino"); mantenido opcional solo para compatibilidad de lectura de registros antiguos */
+  legsSupineProne?: number;
+  armPosture?: number; // Campo legacy opcional
+  postureScore?: number; // máx 18 (undefined si incompleto)
+  postureSubtotal?: number;
 
-  // 3. Movimientos (máx. 6 pts)
-  movementsQuantity?: number; // Cantidad de movimiento en supino (0: Mínimo o ninguno / 1: Excesivo o lento / 2: Intermedio / 3: Normal)
-  movementsQuality?: number; // Calidad del movimiento espontáneo (0: Aprisionado/sincrónico/espasmos/atáxico / 1: Temblores leves / 2: Intermedio / 3: Libre, alternándose, liso)
-  movementsSubtotal?: number; // máx 6
+  // 3. Movimientos (2 ítems, máx. 6 pts)
+  quantityMovements?: number; // Cantidad de movimientos (0-3)
+  qualityMovements?: number; // Calidad de movimientos (0-3)
+  movementsQuantity?: number; // Campo legacy opcional
+  movementsQuality?: number; // Campo legacy opcional
+  movementsScore?: number; // máx 6 (undefined si incompleto)
+  movementsSubtotal?: number;
 
-  // 4. Tono Muscular (máx. 24 pts)
-  scarfSign?: number; // Signo del chal / bufanda (0: Codo no supera línea media o pasa sin resistencia / 1: Resistencia difícil / 2: Intermedio / 3: Rango normal 150-100°)
-  passiveShoulderElevation?: number; // Movimiento de hombro pasivo (elevación hacia cabeza) (0: Resistencia no superable / 1: Sin resistencia / 2: Difícil / 3: Resistencia superable normal)
-  pronationSupination?: number; // Pronación/supinación antebrazo (0: No posible, marcada resistencia / 1: Resistencia superable / 2: Intermedio / 3: Pronación y supinación sin resistencia)
-  adductorsAngle?: number; // Aductores de la cadera (0: <80° o >170° / 1: 150-160° / 2: Intermedio / 3: Rango normal 150-80°)
-  poplitealAngle?: number; // Ángulo poplíteo (0: <80° o >170° / 1: 150-160° / 2: Intermedio / 3: Rango normal 150-100°)
-  ankleDorsiflexionAngle?: number; // Dorsiflexión de tobillo (0: >90° o <20° / 1: 20-30° / 2: Intermedio / 3: Rango 30-85°)
-  pullToSit?: number; // Tracción al sedente / súbase para sentarse (0: Cabeza cae atrás o hiperflexión / 1: Retraso / 2: Intermedio / 3: Alineada y activa)
-  ventralSuspension?: number; // Suspensión ventral (0: U invertida o hiperextensión rígida / 1: Caída moderada / 2: Intermedio / 3: Cabeza y tronco horizontales)
-  toneSubtotal?: number; // máx 24
+  // 4. Tono Muscular (8 ítems, máx. 24 pts)
+  scarfSign?: number; // Signo de la bufanda (0-3)
+  passiveShoulderElevation?: number; // Elevación pasiva de hombros (0-3)
+  pronationSupination?: number; // Pronación / supinación (0-3)
+  adductorsAngle?: number; // Ángulo de aductores (0-3)
+  poplitealAngle?: number; // Ángulo poplíteo (0-3)
+  ankleDorsiflexion?: number; // Dorsiflexión de tobillo (0-3)
+  pullToSit?: number; // Tracción a sedente (0-3)
+  ventralSuspension?: number; // Suspensión ventral (0-3)
+  ankleDorsiflexionAngle?: number; // Campo legacy opcional
+  toneScore?: number; // máx 24 (undefined si incompleto)
+  toneSubtotal?: number;
 
-  // 5. Reflejos y Reacciones (máx. 15 pts)
-  armProtectionReaction?: number; // Protección del brazo (0: Completamente flexionado / 1: Semi-flexionado / 2: Intermedio / 3: Brazo y mano extienden simétricos)
-  verticalSuspension?: number; // Suspensión vertical (pataleo) (0: No patea o cruza en tijera / 1: Patea más una pierna / 2: Intermedio / 3: Patea simétricamente)
-  lateralTilting?: number; // Inclinación lateral (0: Cae sin enderezar / 1: Respuesta pobre / 2: Intermedio / 3: Curvatura compensatoria de tronco y cabeza)
-  forwardParachute?: number; // Paracaídas hacia adelante (después de 6m) (0: No extiende brazos / 1: Extensión incompleta / 2: Intermedio / 3: Extensión simétrica y apertura)
-  tendonReflexes?: number; // Reflejos osteotendinosos (bíceps, rodilla, tobillo) (0: Clonus o ausente / 1: Vigoroso / 2: Levemente acelerado / 3: Fácil de evocar normal)
-  reflexesSubtotal?: number; // máx 15
+  // 5. Reflejos y Reacciones (5 ítems, máx. 15 pts)
+  tendonReflexes?: number; // Reflejos tendinosos (0-3)
+  armProtection?: number; // Reacción protectora de brazos (0-3)
+  verticalSuspension?: number; // Suspensión vertical (0-3)
+  lateralTilting?: number; // Reacciones de inclinación lateral (0-3)
+  forwardParachute?: number; // Paracaídas anterior (0-3)
+  armProtectionReaction?: number; // Campo legacy opcional
+  reflexesAndReactionsScore?: number; // máx 15 (undefined si incompleto)
+  reflexesSubtotal?: number;
 
   // RESUMEN GLOBAL HINE
-  totalScore?: number; // 0 a 78
-  asymmetryCount?: number; // Número de asimetrías detectadas (D vs I)
-  riskLevel?: 'Óptimo (Bajo Riesgo)' | 'Riesgo Leve (Seguimiento)' | 'Riesgo Moderado-Alto (Intervención Precoz)';
+  globalScore?: number; // 0 a 78 (undefined si incompleto)
+  totalScore?: number; // Campo legacy opcional
+  asymmetriesCount?: number;
+  asymmetryCount?: number;
+  asymmetriesNotes?: string;
+  riskLevel?: string;
 
   // SECCIÓN 2: HITOS MOTORES (No puntuado; registro de desarrollo)
+  motorHeadControl?: string;
+  motorSitting?: string;
+  motorVoluntaryGrasp?: string;
+  motorSupineKicking?: string;
+  motorRolling?: string;
+  motorCrawling?: string;
+  motorStanding?: string;
+  motorWalking?: string;
   motorMilestones?: {
-    headControl?: string; // Incapaz (hasta 3m), Temblores (hasta 4m), Mantenido derecha todo el tiempo (desde 5m)
+    headControl?: string;
     headControlAge?: string;
-    sitting?: string; // No puede, Con soporte caderas (4m), Props (6m), Sentarse estable (7-8m), Pivota rotaciones (9m)
+    sitting?: string;
     sittingAge?: string;
-    voluntaryGrasp?: string; // Sin agarre, Toda la mano, Dedillo y pulgar inmaduro, Agarre de pinza
+    voluntaryGrasp?: string;
     voluntaryGraspAge?: string;
-    supineKicking?: string; // No patea, Patea horizontalmente, Hacia arriba vertical (3m), Toca la pierna (4-5m), Toca dedos de los pies (5-6m)
+    supineKicking?: string;
     supineKickingAge?: string;
-    rolling?: string; // Sin rodar, Rodando hacia un lado (4m), De prono a supino (6m), Supino a prono (6m)
+    rolling?: string;
     rollingAge?: string;
-    crawling?: string; // No levanta cabeza, Sobre codos (3m), Brazos extendidos manos (4m), Boca abajo abdomen (8m), Sobre manos y rodillas (10m)
+    crawling?: string;
     crawlingAge?: string;
-    standing?: string; // No soporte peso, Sostiene el peso (4m), Se mantiene con soporte (7m), De pie sin ayuda (12m)
+    standing?: string;
     standingAge?: string;
-    walking?: string; // Rebotando (6m), Desplazamiento agarrándose (12m), Caminando independientemente (15m)
+    walking?: string;
     walkingAge?: string;
   };
 
   // SECCIÓN 3: COMPORTAMIENTO (No puntuado; escala de 1 a 6)
+  behaviorConsciousState?: number;
+  behaviorEmotionalState?: number;
+  behaviorSocialOrientation?: number;
   behavior?: {
-    consciousState?: number; // 1: Inarrojable/insomne, 2: Somnoliento, 3: Duerme pero despierta fácil, 4: Despierto sin interés, 5: Pierde interés, 6: Mantiene interés
+    consciousState?: number;
     consciousStateComments?: string;
-    emotionalState?: number; // 1: Irritable inconsolable, 2: Irritable consolable, 3: Irritable cuando acercado, 4: Ni feliz ni infeliz, 5-6: Feliz y sonriendo
+    emotionalState?: number;
     emotionalStateComments?: string;
-    socialOrientation?: number; // 1: Evitando/retirado, 2: Dudoso, 3: Acepta acercamiento, 4-6: Amistoso y cooperador
+    socialOrientation?: number;
     socialOrientationComments?: string;
   };
 
+  observations?: string;
   clinicalObservations?: string;
+}
+
+export interface HineEvaluationRecord {
+  id: string;
+  patientId: string;
+  evaluationDate: string;
+  hine: HammersmithHINE;
+  isComplete: boolean;
+  answeredItems: number;
+  totalScore: number | null;
+  updatedAt: string;
 }
 
 export interface PsychomotorObservationKinesfera {
@@ -632,6 +699,8 @@ export interface PatientAnamnesis {
   // General & Family
   caregiverName: string;
   caregiverPhone: string;
+  caregiverAddress?: string;
+  caregiverEmail?: string;
   schoolOrCenter: string;
   educationalLevel: string;
   pieSupport: boolean;
@@ -762,6 +831,24 @@ export interface ClinicalEvaluations {
   functionalManifestations?: string[]; // Manifestaciones funcionales en aula y hogar (1 a 6)
   prognosis?: string; // Pronóstico y justificación terapéutica
   interventionNeeds?: string[]; // Áreas prioritarias de intervención kinésica
+  // Relación editable entre lo que informa la familia y lo observado en evaluación
+  familyObservationRelation?: FamilyObservationRelationSection;
+}
+
+export interface FamilyObservationComparisonRow {
+  area: string;
+  familyReportSummary: string;
+  clinicalObservationSummary: string;
+  status: 'Coincide' | 'Difiere' | 'Sin datos para comparar';
+  interpretationNote: string;
+}
+
+export interface FamilyObservationRelationSection {
+  overallStatus: 'Coincide' | 'Difiere' | 'Sin datos para comparar';
+  rows: FamilyObservationComparisonRow[];
+  plainLanguageExplanation: string;
+  interventionSynthesis: string;
+  updatedAt?: string;
 }
 
 export interface ComprehensiveReport {
@@ -787,6 +874,7 @@ export interface ComprehensiveReport {
   initialConclusions?: string;
   functionalManifestations?: string[];
   prognosis?: string;
+  familyObservationRelation?: FamilyObservationRelationSection;
 }
 
 export interface WeeklyHomePracticePackage {
@@ -1040,17 +1128,18 @@ export interface SPMEvaluationRecord {
   evaluatorRole: string;
   includeInReport: boolean;
   notes?: string;
+  updatedAt?: string;
   responses: Record<number, number>; // ítem 1..80, valor 1..4 (Nunca..Siempre)
   scales: {
-    vis?: SPMScaleScore; // Visión
-    hea?: SPMScaleScore; // Audición / Oído
-    tou?: SPMScaleScore; // Tacto
-    ts?: SPMScaleScore;  // Gusto y Olfato
-    bod?: SPMScaleScore; // Conciencia Corporal
-    bal?: SPMScaleScore; // Equilibrio y Movimiento
-    st?: SPMScaleScore;  // Total Sensorial
-    pln?: SPMScaleScore; // Planificación e Ideas / Praxis
-    soc?: SPMScaleScore; // Participación Social
+    vis?: SPMScaleScore | null; // Visión
+    hea?: SPMScaleScore | null; // Audición / Oído
+    tou?: SPMScaleScore | null; // Tacto
+    ts?: SPMScaleScore | null;  // Gusto y Olfato
+    bod?: SPMScaleScore | null; // Conciencia Corporal
+    bal?: SPMScaleScore | null; // Equilibrio y Movimiento
+    st?: SPMScaleScore | null;  // Total Sensorial
+    pln?: SPMScaleScore | null; // Planificación e Ideas / Praxis
+    soc?: SPMScaleScore | null; // Participación Social
   };
 }
 
@@ -1206,3 +1295,110 @@ export interface AggregatedWorkshopMarketingPayload {
   generatedDate: string;
 }
 
+// ============================================================================
+// INFORME DE PROGRESO PERIÓDICO & PAUTA SEMANAL ADAPTATIVA (KINESFERA)
+// ============================================================================
+
+export type ProgressOutcomeStatus = 'mejora' | 'igual' | 'retroceso';
+export type ProgressDirectionArrow = 'up' | 'down' | 'equal';
+
+export interface ProgressMetricRow {
+  id: string;
+  domain: 'craneal' | 'cervical' | 'psicomotriz' | 'hine' | 'spm';
+  metricLabel: string;
+  unit?: string;
+  initialValue: string;
+  previousValue: string;
+  currentValue: string;
+  changeLabel: string;
+  direction: ProgressDirectionArrow;
+  clinicalOutcome: ProgressOutcomeStatus;
+  notes?: string;
+}
+
+export interface ProgressChartPoint {
+  label: string;
+  initialNumeric: number | null;
+  previousNumeric?: number | null;
+  currentNumeric: number | null;
+}
+
+export interface ProgressChartSeries {
+  id: string;
+  title: string;
+  chartType: 'line' | 'bar';
+  unit: string;
+  higherIsBetter: boolean;
+  points: ProgressChartPoint[];
+  parentExplanation: string;
+}
+
+export interface ProgressReportNarrative {
+  logros: string;
+  aspectosPorTrabajar: string;
+  objetivosProximoPeriodo: string;
+  observacionesAdicionales?: string;
+}
+
+export interface ProgressReportRecord {
+  id: string;
+  userId?: string;
+  patientId: string;
+  patientName: string;
+  patientRut: string;
+  patientBirthDate?: string;
+  medicalRecordNumber?: string;
+  createdDate: string; // YYYY-MM-DD
+  previousReportId?: string;
+  previousReportDate?: string;
+  sessionsCompleted: number;
+  scheduledTargetSessions?: number;
+  attendancePercent: number;
+  configuredIntervalSessions: number;
+  tables: ProgressMetricRow[];
+  charts: ProgressChartSeries[]; // Máximo 4 gráficos
+  narrative: ProgressReportNarrative;
+  professionalName: string;
+  professionalSpecialty?: string;
+  professionalRegistry?: string;
+  institution?: string;
+  updatedAt?: string;
+}
+
+export interface AdaptiveWeeklyActivity {
+  id: string;
+  area: string;
+  dayLabel?: string;
+  title: string;
+  description: string;
+  durationMinutes: number;
+  recommendedFrequency: string;
+  motorFocus: string;
+  homeMaterialsNeeded: string;
+  adaptationStatus: SessionPerformanceRating;
+  adaptationReason: string;
+}
+
+export interface AdaptiveWeeklyPlanRecord {
+  id: string;
+  userId?: string;
+  patientId: string;
+  sourceProgressNoteId?: string;
+  sourceSessionDate?: string;
+  generatedDate: string; // YYYY-MM-DD
+  weekNumber: number;
+  childName: string;
+  childAgeText: string;
+  diagnosis?: string;
+  followsCommands?: boolean;
+  primaryWeeklyGoal: string;
+  workedGoals: string[];
+  areaOutcomes: SessionAreaOutcome[];
+  sessionObservations?: string;
+  activities: AdaptiveWeeklyActivity[]; // Máximo 5 actividades con materiales caseros
+  schoolRecommendations?: string;
+  homeEnvironmentTips: string[];
+  kinesiologistNotes: string;
+  whatsappFormattedMessage: string;
+  updatedAt?: string;
+}

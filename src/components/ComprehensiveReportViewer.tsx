@@ -3,11 +3,16 @@ import {
   ComprehensiveReport, 
   ProgressNote, 
   PatientCommunicationEvaluation, 
-  SPMEvaluationRecord 
+  SPMEvaluationRecord,
+  HineEvaluationRecord,
+  FamilyObservationRelationSection
 } from '../types';
 import { downloadReportAsWord } from '../utils/documentExport';
 import { calculatePatientAge, formatDateDMY } from '../utils/ageHelper';
 import { clinicalStorage } from '../utils/clinicalStorage';
+import { generateFamilyObservationRelation } from '../utils/familyObservationRelationHelper';
+import { resolveClinicalSPMForDisplay } from '../utils/spmScoringHelper';
+import { getSPMQuestions } from '../data/spmQuestionnaires';
 import { 
   getFamilyThreeLineSummary,
   getFamilyTrafficLightItems,
@@ -21,13 +26,15 @@ import {
 import { KinesferaClinicalTables } from './KinesferaClinicalTables';
 import { CriticalCommunicationTable } from './CriticalCommunicationTable';
 import { communicationSkillsService } from '../services/communicationSkillsService';
-import { spmEvaluationService } from '../services/spmEvaluationService';
+import { spmEvaluationService, isSPMEvaluationPopulated } from '../services/spmEvaluationService';
+import { loadHineEvaluationsForPatient } from '../services/hineEvaluationService';
 import { 
   CranialSymmetryBarsChart,
   CranialDifferenceLineChart,
   CephalicIndexChart,
   CervicalRomBarsChart,
-  PsychomotorTrafficLightChart
+  PsychomotorTrafficLightChart,
+  HineEvaluationChart
 } from './KinesferaReportCharts';
 import { FamilyComparativeBarChart } from './FamilyComparativeBarChart';
 import { FamilyTimelineProgressChart } from './FamilyTimelineProgressChart';
@@ -68,6 +75,7 @@ import {
 interface ComprehensiveReportViewerProps {
   report: ComprehensiveReport;
   progressNotes?: ProgressNote[];
+  onSaveReport?: (updatedReport: ComprehensiveReport) => void;
   onEditReport?: () => void;
   onSelectAnotherPatient?: () => void;
   onGoToLibrary?: () => void;
@@ -77,6 +85,7 @@ interface ComprehensiveReportViewerProps {
 export const ComprehensiveReportViewer: React.FC<ComprehensiveReportViewerProps> = ({
   report,
   progressNotes: propNotes,
+  onSaveReport,
   onEditReport,
   onSelectAnotherPatient,
   onGoToLibrary,
@@ -90,6 +99,7 @@ export const ComprehensiveReportViewer: React.FC<ComprehensiveReportViewerProps>
   const [showWeeklyPracticeModal, setShowWeeklyPracticeModal] = useState(false);
   const [showWhatsAppModal, setShowWhatsAppModal] = useState(false);
   const [copiedWhatsApp, setCopiedWhatsApp] = useState(false);
+  const [includeContactDetails, setIncludeContactDetails] = useState(false);
   const [whatsappPhone, setWhatsappPhone] = useState(
     report.anamnesis?.caregiverPhone || ''
   );
@@ -104,9 +114,26 @@ export const ComprehensiveReportViewer: React.FC<ComprehensiveReportViewerProps>
   const formattedBirthDate = formatDateDMY(report.patientBirthDate);
   const formattedEmissionDate = formatDateDMY(report.dateGenerated);
 
-  // Communication evaluation and SPM evaluation records
+  // Communication evaluation, HINE history, and SPM evaluation records
   const [commEval, setCommEval] = useState<PatientCommunicationEvaluation | null>(null);
   const [spmEval, setSpmEval] = useState<SPMEvaluationRecord | null>(null);
+  const [allSpmRecords, setAllSpmRecords] = useState<SPMEvaluationRecord[]>([]);
+  const [hineHistory, setHineHistory] = useState<HineEvaluationRecord[]>([]);
+
+  // Editable Family vs Observation Relation state
+  const [isEditingRelation, setIsEditingRelation] = useState(false);
+  const [relationSavedNotice, setRelationSavedNotice] = useState<string | null>(null);
+  const [familyRelationDraft, setFamilyRelationDraft] = useState<FamilyObservationRelationSection>(() => {
+    const existing = report.familyObservationRelation || report.evaluations?.familyObservationRelation;
+    if (existing) return existing;
+    const computed = generateFamilyObservationRelation({
+      childName: report.patientName,
+      birthDate: report.patientBirthDate,
+      anamnesis: report.anamnesis,
+      evaluations: report.evaluations
+    });
+    return { ...computed, lastUpdated: new Date().toISOString() };
+  });
 
   useEffect(() => {
     let isMounted = true;
@@ -114,14 +141,89 @@ export const ComprehensiveReportViewer: React.FC<ComprehensiveReportViewerProps>
       if (isMounted && evals[report.patientId]) {
         setCommEval(evals[report.patientId]);
       }
-    });
-    spmEvaluationService.loadSPMEvaluations().then(allSpm => {
-      if (isMounted && allSpm[report.patientId]) {
-        setSpmEval(allSpm[report.patientId]);
+    }).catch(() => {});
+    spmEvaluationService.loadSPMEvaluationsForPatient(report.patientId).then(patientSpmList => {
+      if (!isMounted) return;
+      setAllSpmRecords(patientSpmList);
+      const active = patientSpmList.find(r => r.includeInReport && isSPMEvaluationPopulated(r)) || null;
+      setSpmEval(active);
+      // If user hasn't manually customized a saved relation yet, enrich auto-comparison with saved SPM records
+      if (!report.familyObservationRelation && !report.evaluations?.familyObservationRelation) {
+        const refreshed = generateFamilyObservationRelation({
+          childName: report.patientName,
+          birthDate: report.patientBirthDate,
+          anamnesis: report.anamnesis,
+          evaluations: report.evaluations,
+          spmRecords: patientSpmList
+        });
+        setFamilyRelationDraft({ ...refreshed, updatedAt: new Date().toISOString() });
       }
-    });
+    }).catch(() => {});
+    loadHineEvaluationsForPatient(report.patientId).then(list => {
+      if (isMounted) setHineHistory(list);
+    }).catch(() => {});
     return () => { isMounted = false; };
   }, [report.patientId]);
+
+  const spmDisplayNormalized = React.useMemo(
+    () =>
+      resolveClinicalSPMForDisplay({
+        spmData: evalData?.spmSensoryMeasure,
+        ageMonths: ageInfo.totalMonths,
+        questionsLookup: getSPMQuestions,
+        spmRecords: allSpmRecords
+      }),
+    [evalData?.spmSensoryMeasure, ageInfo.totalMonths, allSpmRecords]
+  );
+
+  const handleSaveRelation = (updatedSection: FamilyObservationRelationSection) => {
+    const stamped: FamilyObservationRelationSection = {
+      ...updatedSection,
+      updatedAt: new Date().toISOString()
+    };
+    setFamilyRelationDraft(stamped);
+    setIsEditingRelation(false);
+    if (onSaveReport) {
+      onSaveReport({
+        ...report,
+        familyObservationRelation: stamped,
+        evaluations: report.evaluations
+          ? {
+              ...report.evaluations,
+              familyObservationRelation: stamped
+            }
+          : report.evaluations
+      });
+    }
+    setRelationSavedNotice('Relación guardada en el informe clínico.');
+    setTimeout(() => setRelationSavedNotice(null), 3000);
+  };
+
+  const handleRecalculateRelation = () => {
+    const fresh = generateFamilyObservationRelation({
+      childName: report.patientName,
+      birthDate: report.patientBirthDate,
+      anamnesis: report.anamnesis,
+      evaluations: report.evaluations,
+      spmRecords: allSpmRecords
+    });
+    const stamped: FamilyObservationRelationSection = {
+      ...fresh,
+      updatedAt: new Date().toISOString()
+    };
+    setFamilyRelationDraft(stamped);
+    if (onSaveReport) {
+      onSaveReport({
+        ...report,
+        familyObservationRelation: stamped,
+        evaluations: report.evaluations
+          ? { ...report.evaluations, familyObservationRelation: stamped }
+          : report.evaluations
+      });
+    }
+    setRelationSavedNotice('Comparación recalculada con los datos clínicos vigentes.');
+    setTimeout(() => setRelationSavedNotice(null), 3000);
+  };
 
   // Check if user has limitation following instructions (Requirement 4 — only for non-infants)
   const followsText = typeof anam?.followsInstructions === 'string' ? anam.followsInstructions.toLowerCase() : '';
@@ -152,7 +254,14 @@ export const ComprehensiveReportViewer: React.FC<ComprehensiveReportViewerProps>
   };
 
   const handleDownloadWord = () => {
-    downloadReportAsWord(report);
+    const reportToExport: ComprehensiveReport = {
+      ...report,
+      familyObservationRelation: familyRelationDraft,
+      evaluations: report.evaluations
+        ? { ...report.evaluations, familyObservationRelation: familyRelationDraft }
+        : report.evaluations
+    };
+    downloadReportAsWord(reportToExport, includeContactDetails, spmEval, hineHistory);
   };
 
   const handleCopyWhatsApp = () => {
@@ -299,6 +408,16 @@ export const ComprehensiveReportViewer: React.FC<ComprehensiveReportViewerProps>
 
         {/* Action Buttons */}
         <div className="flex flex-wrap items-center gap-2.5">
+          <label className="flex items-center gap-2 px-3 py-2 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={includeContactDetails}
+              onChange={(e) => setIncludeContactDetails(e.target.checked)}
+              className="rounded border-slate-300 text-cyan-600 focus:ring-cyan-500 cursor-pointer"
+            />
+            <span>Incluir datos de contacto</span>
+          </label>
+
           {onEditReport && (
             <button
               onClick={onEditReport}
@@ -398,6 +517,46 @@ export const ComprehensiveReportViewer: React.FC<ComprehensiveReportViewerProps>
               </span>
             </div>
 
+            {includeContactDetails && (
+              <>
+                <div>
+                  <span className="text-slate-500 font-semibold block text-[11px] sm:text-xs">
+                    Apoderado / Tutor Legal:
+                  </span>
+                  <span className="font-medium text-slate-800">
+                    {anam?.caregiverName || 'No informado'}
+                  </span>
+                </div>
+
+                <div>
+                  <span className="text-slate-500 font-semibold block text-[11px] sm:text-xs">
+                    Teléfono de Contacto:
+                  </span>
+                  <span className="font-medium text-slate-800">
+                    {anam?.caregiverPhone || 'No informado'}
+                  </span>
+                </div>
+
+                <div>
+                  <span className="text-slate-500 font-semibold block text-[11px] sm:text-xs">
+                    Dirección:
+                  </span>
+                  <span className="font-medium text-slate-800">
+                    {anam?.caregiverAddress || 'No informada'}
+                  </span>
+                </div>
+
+                <div>
+                  <span className="text-slate-500 font-semibold block text-[11px] sm:text-xs">
+                    Correo Electrónico:
+                  </span>
+                  <span className="font-medium text-slate-800">
+                    {anam?.caregiverEmail || 'No informado'}
+                  </span>
+                </div>
+              </>
+            )}
+
             <div className="sm:col-span-2">
               <span className="text-slate-500 font-semibold block text-[11px] sm:text-xs">
                 Diagnóstico Clínico / Derivación:
@@ -488,6 +647,12 @@ export const ComprehensiveReportViewer: React.FC<ComprehensiveReportViewerProps>
                 <span className="text-slate-500 font-bold block">Farmacología / Suplementación:</span>
                 <span>{anam?.pharmacology || (isBaby ? 'Vitamina D profiláctica acorde a indicación pediátrica.' : 'Sin medicamentos permanentes.')}</span>
               </div>
+              <div className="sm:col-span-2 pt-2 border-t border-slate-200/60">
+                <span className="text-slate-500 font-bold block">Estado Motor Actual:</span>
+                <span className="font-semibold text-slate-900">
+                  {anam?.currentMotorStatus || evalData?.gaitObservation || 'Sin registrar'}
+                </span>
+              </div>
             </div>
           </div>
         </section>
@@ -544,19 +709,18 @@ export const ComprehensiveReportViewer: React.FC<ComprehensiveReportViewerProps>
           </div>
 
           <div className="space-y-5">
-            {/* Si existen datos craneales (ej. protocolo de plagiocefalia / braquicefalia) */}
-            {cranial && (cranial.d1Mm !== undefined || cranial.differenceMm !== undefined) ? (
+            {/* Si existen datos craneales (ej. protocolo de plagiocefalia / braquicefalia / dolicocefalia) */}
+            {cranial && (cranial.d1Mm !== undefined || cranial.differenceMm !== undefined || cranial.apMm !== undefined || cranial.bpMm !== undefined) ? (
               <>
-                {/* Gráfico 1: Barras agrupadas D1 vs D2 Inicial y Final con línea de simetría */}
                 <CranialSymmetryBarsChart cranial={cranial} />
-
-                {/* Gráfico 2: Línea de diferencia craneal en mm por evaluación */}
                 <CranialDifferenceLineChart cranial={cranial} />
-
-                {/* Gráfico 3: Proporción craneal / Índice Cefalométrico % */}
                 <CephalicIndexChart cranial={cranial} />
-
-                {/* Gráfico 4: Rangos de movimiento cervical (grados) der vs izq inicial vs final o semáforo */}
+                {(evalData?.hineExam || hineHistory.length > 0) && (
+                  <HineEvaluationChart
+                    hine={evalData?.hineExam || hineHistory[0].hine}
+                    history={hineHistory}
+                  />
+                )}
                 {cranial.cervicalRomLeftDegInitial !== undefined || cranial.cervicalRomRightDegInitial !== undefined ? (
                   <CervicalRomBarsChart cranial={cranial} />
                 ) : (
@@ -565,7 +729,13 @@ export const ComprehensiveReportViewer: React.FC<ComprehensiveReportViewerProps>
               </>
             ) : (
               <>
-                {/* Para casos de neurodesarrollo / psicomotricidad / estímulos (ej. SPM o da Fonseca) */}
+                {(isBaby && (evalData?.hineExam || hineHistory.length > 0)) && (
+                  <HineEvaluationChart
+                    hine={evalData?.hineExam || hineHistory[0].hine}
+                    history={hineHistory}
+                  />
+                )}
+
                 <PsychomotorTrafficLightChart bpm={bpm} spm={evalData?.spmSensoryMeasure} />
 
                 {comparativeItems.length > 0 && (
@@ -628,7 +798,7 @@ export const ComprehensiveReportViewer: React.FC<ComprehensiveReportViewerProps>
                         { key: 'soc', code: 'SOC', name: 'Participación Social' }
                       ].map(item => {
                         const sc = (spmEval.scales as any)[item.key];
-                        if (!sc) return null;
+                        if (!sc || typeof sc.tScore !== 'number') return null;
                         const isSevere = sc.tScore >= 70;
                         const isModerate = sc.tScore >= 60 && sc.tScore < 70;
                         return (
@@ -677,7 +847,7 @@ export const ComprehensiveReportViewer: React.FC<ComprehensiveReportViewerProps>
                       { key: 'soc', code: 'SOC' }
                     ].map(item => {
                       const sc = (spmEval.scales as any)[item.key];
-                      if (!sc) return null;
+                      if (!sc || typeof sc.tScore !== 'number') return null;
                       const pct = Math.min(100, Math.max(0, ((sc.tScore - 40) / 40) * 100));
                       const isSevere = sc.tScore >= 70;
                       const isModerate = sc.tScore >= 60 && sc.tScore < 70;
@@ -712,7 +882,226 @@ export const ComprehensiveReportViewer: React.FC<ComprehensiveReportViewerProps>
                 </div>
               </div>
             )}
+
+            {/* RESUMEN NORMALIZADO CUANDO SE INGRESÓ SPM MANUAL EN EVALUACIÓN SIN CUESTIONARIO 75 ÍTEMS */}
+            {!spmEval?.includeInReport && spmDisplayNormalized.hasData && (
+              <div className="bg-white border border-purple-200 rounded-2xl p-4 sm:p-5 shadow-2xs space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-purple-100 pb-2">
+                  <div>
+                    <span className="text-[11px] font-black uppercase text-purple-700 tracking-wider">
+                      Perfil Normativo Normalizado (SPM-2)
+                    </span>
+                    <h4 className="text-sm font-black text-slate-900">
+                      {spmDisplayNormalized.formTitle} ({spmDisplayNormalized.formContext})
+                    </h4>
+                  </div>
+                  {onGoToSPM && (
+                    <button
+                      onClick={onGoToSPM}
+                      className="text-[11px] font-bold text-purple-700 hover:text-purple-900 bg-purple-50 hover:bg-purple-100 px-2.5 py-1 rounded-lg border border-purple-200 transition-colors print:hidden cursor-pointer"
+                    >
+                      Abrir Evaluaciones SPM →
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                  {(['SOC', 'VIS', 'HEA', 'TOU', 'TS', 'BOD', 'BAL', 'PLA', 'ST'] as const).map(k => {
+                    const sc = spmDisplayNormalized.scales[k];
+                    if (!sc || (sc.tScore === null && sc.raw === null)) return null;
+                    const tVal = sc.tScore ?? null;
+                    const isSev = tVal !== null && tVal >= 70;
+                    const isMod = tVal !== null && tVal >= 60 && tVal < 70;
+                    return (
+                      <div key={k} className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 flex flex-col justify-between gap-1">
+                        <span className="font-bold text-slate-700 text-[11px]">{sc.label}</span>
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="font-mono font-black text-slate-900">
+                            {tVal !== null ? `${tVal} T` : `Bruto ${sc.raw}`}
+                          </span>
+                          <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                            tVal === null
+                              ? 'bg-slate-200 text-slate-600'
+                              : isSev
+                              ? 'bg-rose-100 text-rose-800'
+                              : isMod
+                              ? 'bg-amber-100 text-amber-800'
+                              : 'bg-emerald-100 text-emerald-800'
+                          }`}>
+                            {sc.range || 'Sin norma'}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
+        </section>
+
+        {/* =========================================================================
+            SECCIÓN 5.B: RELACIÓN ENTRE LO QUE INFORMA LA FAMILIA Y LO OBSERVADO EN EVALUACIÓN
+           ========================================================================= */}
+        <section className="space-y-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-cyan-500 pb-1">
+            <h3 className="text-xs sm:text-sm font-black text-cyan-900 uppercase tracking-wider flex items-center gap-1.5">
+              <GitBranch className="w-4 h-4 text-cyan-700" />
+              <span>5.B Relación entre lo que informa la familia y lo observado en la evaluación</span>
+            </h3>
+            <div className="flex items-center gap-2 print:hidden">
+              <span className={`text-[10px] font-black px-2.5 py-0.5 rounded-full border ${
+                familyRelationDraft.overallStatus === 'Coincide'
+                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                  : familyRelationDraft.overallStatus === 'Difiere'
+                  ? 'bg-amber-50 text-amber-800 border-amber-200'
+                  : 'bg-slate-100 text-slate-600 border-slate-200'
+              }`}>
+                Estado Global: {familyRelationDraft.overallStatus}
+              </span>
+              <button
+                type="button"
+                onClick={handleRecalculateRelation}
+                className="text-[11px] font-bold text-slate-600 hover:text-cyan-800 bg-slate-100 hover:bg-cyan-50 px-2.5 py-1 rounded-lg border border-slate-200 transition-colors cursor-pointer flex items-center gap-1"
+                title="Recalcular comparación usando SPM y evaluación clínica actual"
+              >
+                <RefreshCw className="w-3 h-3" />
+                <span>Recalcular</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsEditingRelation(prev => !prev)}
+                className="text-[11px] font-bold text-cyan-700 hover:text-cyan-900 bg-cyan-50 hover:bg-cyan-100 px-2.5 py-1 rounded-lg border border-cyan-200 transition-colors cursor-pointer flex items-center gap-1"
+              >
+                <Edit3 className="w-3 h-3" />
+                <span>{isEditingRelation ? 'Cerrar edición' : 'Editar interpretación'}</span>
+              </button>
+            </div>
+          </div>
+
+          {relationSavedNotice && (
+            <div className="px-3 py-2 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl text-xs font-bold flex items-center gap-1.5 print:hidden">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+              <span>{relationSavedNotice}</span>
+            </div>
+          )}
+
+          {/* Tabla Comparativa Hogar (SPM) vs Clínica */}
+          <div className="overflow-x-auto bg-white border border-slate-200 rounded-2xl shadow-2xs">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-cyan-900/5 text-cyan-950 font-black border-b border-slate-200">
+                  <th className="py-2.5 px-3">Área Comparada</th>
+                  <th className="py-2.5 px-3">Informe Familiar (SPM Hogar)</th>
+                  <th className="py-2.5 px-3">Observación Clínica Objetiva</th>
+                  <th className="py-2.5 px-3 text-center">Relación</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-slate-700">
+                {familyRelationDraft.rows.map((row, idx) => (
+                  <tr key={idx} className="hover:bg-slate-50/70">
+                    <td className="py-2.5 px-3 font-bold text-slate-900">{row.area}</td>
+                    <td className="py-2.5 px-3">{row.familyReportSummary}</td>
+                    <td className="py-2.5 px-3">{row.clinicalObservationSummary}</td>
+                    <td className="py-2.5 px-3 text-center">
+                      {isEditingRelation ? (
+                        <select
+                          value={row.status}
+                          onChange={e => {
+                            const nextStatus = e.target.value as 'Coincide' | 'Difiere' | 'Sin datos para comparar';
+                            const nextRows = familyRelationDraft.rows.map((r, rIdx) =>
+                              rIdx === idx ? { ...r, status: nextStatus } : r
+                            );
+                            const hasDiff = nextRows.some(r => r.status === 'Difiere');
+                            const hasMatch = nextRows.some(r => r.status === 'Coincide');
+                            const nextOverall = hasDiff ? 'Difiere' : hasMatch ? 'Coincide' : 'Sin datos para comparar';
+                            setFamilyRelationDraft({
+                              ...familyRelationDraft,
+                              overallStatus: nextOverall,
+                              rows: nextRows
+                            });
+                          }}
+                          className="text-[11px] font-bold px-2 py-1 border border-slate-300 rounded-lg bg-white"
+                        >
+                          <option value="Coincide">Coincide</option>
+                          <option value="Difiere">Difiere</option>
+                          <option value="Sin datos para comparar">Sin datos para comparar</option>
+                        </select>
+                      ) : (
+                        <span className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-black border ${
+                          row.status === 'Coincide'
+                            ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                            : row.status === 'Difiere'
+                            ? 'bg-amber-100 text-amber-800 border-amber-200'
+                            : 'bg-slate-100 text-slate-600 border-slate-200'
+                        }`}>
+                          {row.status}
+                        </span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Explicación en lenguaje claro para la familia + Síntesis para intervención (3-5 líneas) */}
+          {isEditingRelation ? (
+            <div className="bg-cyan-50/50 border border-cyan-200 rounded-2xl p-4 space-y-3 print:hidden">
+              <div>
+                <label className="text-xs font-bold text-slate-800 block mb-1">
+                  Explicación para la familia (lenguaje claro y cercano):
+                </label>
+                <textarea
+                  rows={3}
+                  value={familyRelationDraft.plainLanguageExplanation}
+                  onChange={e => setFamilyRelationDraft({ ...familyRelationDraft, plainLanguageExplanation: e.target.value })}
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-xl bg-white focus:ring-2 focus:ring-cyan-500 outline-hidden"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-bold text-slate-800 block mb-1">
+                  Síntesis de impacto para la intervención (3 a 5 líneas):
+                </label>
+                <textarea
+                  rows={4}
+                  value={familyRelationDraft.interventionSynthesis}
+                  onChange={e => setFamilyRelationDraft({ ...familyRelationDraft, interventionSynthesis: e.target.value })}
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-xl bg-white focus:ring-2 focus:ring-cyan-500 outline-hidden"
+                />
+              </div>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsEditingRelation(false)}
+                  className="px-3 py-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSaveRelation(familyRelationDraft)}
+                  className="px-4 py-1.5 bg-cyan-700 hover:bg-cyan-600 text-white text-xs font-bold rounded-xl shadow-xs cursor-pointer"
+                >
+                  Guardar Relación en Ficha
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs sm:text-sm">
+              <div className="bg-emerald-50/60 border border-emerald-200 rounded-2xl p-4 space-y-1.5">
+                <strong className="text-xs font-black uppercase tracking-wider text-emerald-900 block">
+                  Para la Familia (Cómo se conectan hogar y sesión):
+                </strong>
+                <p className="text-slate-800 leading-relaxed">{familyRelationDraft.plainLanguageExplanation}</p>
+              </div>
+              <div className="bg-cyan-50/60 border border-cyan-200 rounded-2xl p-4 space-y-1.5">
+                <strong className="text-xs font-black uppercase tracking-wider text-cyan-900 block">
+                  Síntesis Clínica para la Intervención:
+                </strong>
+                <p className="text-slate-800 leading-relaxed">{familyRelationDraft.interventionSynthesis}</p>
+              </div>
+            </div>
+          )}
         </section>
 
         {/* =========================================================================

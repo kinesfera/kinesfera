@@ -153,7 +153,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             <button
               onClick={onExportBackup}
               className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold rounded-lg border border-emerald-200 transition-colors cursor-pointer shadow-2xs"
-              title="Descargar respaldo completo (JSON) con todos los pacientes, evaluaciones y pagos"
+              title="Descargar respaldo completo (JSON) con todos los usuarios, evaluaciones y pagos"
             >
               <Download className="w-3.5 h-3.5 text-emerald-600" />
               <span className="hidden md:inline">Exportar Respaldo (JSON)</span>
@@ -175,7 +175,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           <button
             onClick={onOpenChat}
             className="relative p-2 text-slate-600 hover:text-slate-900 hover:bg-sky-50 rounded-lg transition-colors cursor-pointer"
-            title="Abrir Chat con Familias y Pacientes"
+            title="Abrir Chat con Familias y Usuarios"
           >
             <MessageSquare className="w-4 h-4" />
             {unreadCount > 0 && (

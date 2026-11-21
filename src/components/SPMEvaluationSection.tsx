@@ -8,13 +8,19 @@ import {
   spmEvaluationService, 
   determineSPMFormByAge, 
   calculateSPMScaleScore,
-  DEFAULT_SPM_EVALUATIONS 
+  buildSPMDocId
 } from '../services/spmEvaluationService';
 import { 
   getSPMQuestions, 
   SPMQuestion, 
   SPMAgeGroupKey 
 } from '../data/spmQuestionnaires';
+import { SPMNormScaleKey, SPM_NORMATIVE_FORMS } from '../data/spmNormativeTables';
+import {
+  resolveSPMNormKey,
+  scoreSPMQuestionnaire,
+  resolveClinicalSPMForDisplay
+} from '../utils/spmScoringHelper';
 import { calculatePatientAge, formatDateDMY } from '../utils/ageHelper';
 import { 
   ClipboardCheck, 
@@ -52,12 +58,16 @@ export const SPMEvaluationSection: React.FC<SPMEvaluationSectionProps> = ({
   const autoRecommendation = determineSPMFormByAge(totalMonths);
 
   const [activeCategory, setActiveCategory] = useState<SPMAgeCategory>(autoRecommendation.category);
+  const [savedHistory, setSavedHistory] = useState<SPMEvaluationRecord[]>([]);
   const [evalRecord, setEvalRecord] = useState<SPMEvaluationRecord | null>(null);
   const [formContext, setFormContext] = useState<'Hogar / Padres' | 'Escuela / Aula'>('Hogar / Padres');
+  const [evaluationDate, setEvaluationDate] = useState<string>(new Date().toISOString().slice(0, 10));
   const [evaluatorName, setEvaluatorName] = useState('Familia / Evaluador');
   const [includeInReport, setIncludeInReport] = useState(true);
   const [saving, setSaving] = useState(false);
   const [savedSuccess, setSavedSuccess] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [loadingHistory, setLoadingHistory] = useState(true);
 
   // Interactive Questionnaire States
   const [viewMode, setViewMode] = useState<'questions_and_scores' | 'questions_only' | 'scores_only'>('questions_and_scores');
@@ -135,129 +145,163 @@ export const SPMEvaluationSection: React.FC<SPMEvaluationSectionProps> = ({
     }
   };
 
-  // Load existing evaluation for this patient
+  const getCategoryTitle = (cat: SPMAgeCategory) => {
+    switch (cat) {
+      case 'bebes_4_9':
+        return 'SPM-2 Bebés (4 a 9 meses)';
+      case 'toddler_10_30':
+        return 'SPM-2 Niños Pequeños (10 a 30 meses)';
+      case 'preescolar_2_5':
+        return 'SPM-Preescolar (2 a 5 años)';
+      case 'escolar_5_12':
+        return 'SPM Escolar (5 a 12 años)';
+      case 'adolescente_adulto':
+        return 'SPM-2 Adolescente / Adulto (12+ años)';
+    }
+  };
+
+  const buildEmptyRecord = (
+    cat: SPMAgeCategory,
+    ctx: 'Hogar / Padres' | 'Escuela / Aula',
+    dateStr: string
+  ): SPMEvaluationRecord => ({
+    id: buildSPMDocId(patient.id, cat, ctx, dateStr),
+    patientId: patient.id,
+    patientName: `${patient.firstName} ${patient.lastName}`.trim(),
+    patientBirthDate: patient.birthDate,
+    ageMonths: totalMonths,
+    ageCategory: cat,
+    formTitle: getCategoryTitle(cat),
+    formContext: ctx,
+    evaluationDate: dateStr,
+    evaluatorName: ctx === 'Escuela / Aula' ? 'Educador/a' : `Familia de ${patient.firstName}`,
+    evaluatorRole: ctx === 'Escuela / Aula' ? 'Escuela / Jardín' : 'Padres / Hogar',
+    includeInReport: true,
+    responses: {},
+    scales: {}
+  });
+
+  const applyRecordToEditor = (rec: SPMEvaluationRecord) => {
+    setEvalRecord(rec);
+    setActiveCategory(rec.ageCategory);
+    setFormContext(rec.formContext === 'Escuela / Aula' ? 'Escuela / Aula' : 'Hogar / Padres');
+    setEvaluationDate((rec.evaluationDate || new Date().toISOString().slice(0, 10)).slice(0, 10));
+    setEvaluatorName(rec.evaluatorName || 'Familia / Evaluador');
+    setIncludeInReport(rec.includeInReport !== false);
+    setItemResponses((rec.responses as Record<number, 1 | 2 | 3 | 4>) || {});
+    setSaveError(null);
+  };
+
+  // Load ALL saved evaluations for this patient from Firestore
   useEffect(() => {
     let isMounted = true;
-    spmEvaluationService.loadSPMEvaluations().then(allEvals => {
-      if (!isMounted) return;
-      if (allEvals[patient.id]) {
-        const existing = allEvals[patient.id];
-        setEvalRecord(existing);
-        setActiveCategory(existing.ageCategory);
-        setFormContext(existing.formContext as any);
-        setEvaluatorName(existing.evaluatorName);
-        setIncludeInReport(existing.includeInReport);
-        setItemResponses((existing.responses as Record<number, 1 | 2 | 3 | 4>) || {});
-      } else {
-        const rec = DEFAULT_SPM_EVALUATIONS[patient.id] || {
-          id: `spm_eval_${patient.id}_${Date.now()}`,
-          patientId: patient.id,
-          patientName: `${patient.firstName} ${patient.lastName}`,
-          patientBirthDate: patient.birthDate,
-          ageMonths: totalMonths,
-          ageCategory: autoRecommendation.category,
-          formTitle: autoRecommendation.formTitle,
-          formContext: 'Hogar / Padres',
-          evaluationDate: new Date().toISOString().slice(0, 10),
-          evaluatorName: 'Familia de ' + patient.firstName,
-          evaluatorRole: 'Padres / Hogar',
-          includeInReport: true,
-          responses: {},
-          scales: {
-            vis: calculateSPMScaleScore(14),
-            hea: calculateSPMScaleScore(13),
-            tou: calculateSPMScaleScore(15),
-            ts: calculateSPMScaleScore(12),
-            bod: calculateSPMScaleScore(16),
-            bal: calculateSPMScaleScore(15),
-            st: calculateSPMScaleScore(85, 240),
-            pln: calculateSPMScaleScore(15),
-            soc: calculateSPMScaleScore(16)
-          }
-        };
-        setEvalRecord(rec);
-        setActiveCategory(rec.ageCategory);
-        setItemResponses((rec.responses as Record<number, 1 | 2 | 3 | 4>) || {});
-      }
-    });
+    setLoadingHistory(true);
+    setSaveError(null);
+    spmEvaluationService
+      .loadSPMEvaluationsForPatient(patient.id)
+      .then((patientRecords) => {
+        if (!isMounted) return;
+        setSavedHistory(patientRecords);
+        if (patientRecords.length > 0) {
+          applyRecordToEditor(patientRecords[0]);
+        } else {
+          const today = new Date().toISOString().slice(0, 10);
+          applyRecordToEditor(buildEmptyRecord(autoRecommendation.category, 'Hogar / Padres', today));
+        }
+      })
+      .catch((err: any) => {
+        if (!isMounted) return;
+        setSaveError(err?.message || 'Error al cargar evaluaciones SPM desde Firebase.');
+        const today = new Date().toISOString().slice(0, 10);
+        applyRecordToEditor(buildEmptyRecord(autoRecommendation.category, 'Hogar / Padres', today));
+      })
+      .finally(() => {
+        if (isMounted) setLoadingHistory(false);
+      });
 
     return () => {
       isMounted = false;
     };
   }, [patient.id, totalMonths]);
 
-  // Recalculate scale scores whenever item responses change
+  // Switch form/context/date intelligently: restore matching saved record if one exists, else clean unassessed draft
+  const switchFormSelection = (
+    nextCategory: SPMAgeCategory,
+    nextContext: 'Hogar / Padres' | 'Escuela / Aula',
+    nextDate?: string
+  ) => {
+    setSelectedScaleFilter('ALL');
+    setSaveError(null);
+
+    const exactMatch = nextDate
+      ? savedHistory.find(
+          (r) =>
+            r.ageCategory === nextCategory &&
+            r.formContext === nextContext &&
+            r.evaluationDate === nextDate
+        )
+      : savedHistory.find(
+          (r) => r.ageCategory === nextCategory && r.formContext === nextContext
+        );
+
+    if (exactMatch) {
+      applyRecordToEditor(exactMatch);
+    } else {
+      const targetDate = nextDate || evaluationDate || new Date().toISOString().slice(0, 10);
+      applyRecordToEditor(buildEmptyRecord(nextCategory, nextContext, targetDate));
+    }
+  };
+
+  const currentNormKey = useMemo(() => {
+    return resolveSPMNormKey(activeCategory, totalMonths, formContext);
+  }, [activeCategory, totalMonths, formContext]);
+
+  const currentNormSpec = SPM_NORMATIVE_FORMS[currentNormKey];
+
+  // Recalculate scale scores whenever item responses change using exact WPS normative tables
   const recalculateScalesFromResponses = (newResponses: Record<number, 1 | 2 | 3 | 4>) => {
     if (!evalRecord) return;
 
-    const rawTotals = {
-      VIS: 0,
-      HEA: 0,
-      TOU: 0,
-      TS: 0,
-      BOD: 0,
-      BAL: 0,
-      PLA: 0,
-      SOC: 0
-    };
-
-    const counts = {
-      VIS: 0,
-      HEA: 0,
-      TOU: 0,
-      TS: 0,
-      BOD: 0,
-      BAL: 0,
-      PLA: 0,
-      SOC: 0
-    };
-
-    currentQuestions.forEach(q => {
-      const val = newResponses[q.num];
-      if (val) {
-        const pts = q.isReverseScored ? (5 - val) : val;
-        rawTotals[q.scale] += pts;
-        counts[q.scale]++;
-      }
+    const scored = scoreSPMQuestionnaire({
+      answers: newResponses,
+      questions: currentQuestions,
+      ageCategory: activeCategory,
+      ageMonths: totalMonths,
+      formContext
     });
 
-    // For scales that have at least 1 answered question, compute extrapolated or direct raw score (base 10 items)
-    const getScaleRaw = (scaleId: keyof typeof rawTotals, fallbackRaw: number) => {
-      const totalQInScale = currentQuestions.filter(q => q.scale === scaleId).length || 10;
-      const answeredCount = counts[scaleId];
-      if (answeredCount === 0) return fallbackRaw;
-      // If partially answered, fill unanswered with median (1.5) or use direct sum if all answered
-      if (answeredCount < totalQInScale) {
-        const missing = totalQInScale - answeredCount;
-        return Math.round(rawTotals[scaleId] + missing * 1.4);
+    const toRecordScale = (
+      detail: typeof scored.scales.VIS,
+      existing?: SPMEvaluationRecord['scales'][keyof SPMEvaluationRecord['scales']]
+    ) => {
+      if (detail.answeredCount === 0) return existing || null;
+      if (!detail.isComplete || !detail.hasStandaloneTScore || detail.tScore === null || detail.range === null) {
+        return null;
       }
-      return rawTotals[scaleId];
+      return {
+        raw: detail.raw || 0,
+        tScore: detail.tScore,
+        range: detail.range,
+        interpretation: detail.interpretation
+      };
     };
 
-    const visRaw = getScaleRaw('VIS', evalRecord.scales.vis?.raw ?? 14);
-    const heaRaw = getScaleRaw('HEA', evalRecord.scales.hea?.raw ?? 13);
-    const touRaw = getScaleRaw('TOU', evalRecord.scales.tou?.raw ?? 15);
-    const tsRaw = getScaleRaw('TS', evalRecord.scales.ts?.raw ?? 12);
-    const bodRaw = getScaleRaw('BOD', evalRecord.scales.bod?.raw ?? 16);
-    const balRaw = getScaleRaw('BAL', evalRecord.scales.bal?.raw ?? 15);
-    const plnRaw = getScaleRaw('PLA', evalRecord.scales.pln?.raw ?? 15);
-    const socRaw = getScaleRaw('SOC', evalRecord.scales.soc?.raw ?? 16);
-    const stRaw = visRaw + heaRaw + touRaw + tsRaw + bodRaw + balRaw;
+    const nextScales: SPMEvaluationRecord['scales'] = {
+      vis: toRecordScale(scored.scales.VIS, evalRecord.scales?.vis),
+      hea: toRecordScale(scored.scales.HEA, evalRecord.scales?.hea),
+      tou: toRecordScale(scored.scales.TOU, evalRecord.scales?.tou),
+      ts: toRecordScale(scored.scales.TS, evalRecord.scales?.ts),
+      bod: toRecordScale(scored.scales.BOD, evalRecord.scales?.bod),
+      bal: toRecordScale(scored.scales.BAL, evalRecord.scales?.bal),
+      pln: toRecordScale(scored.scales.PLA, evalRecord.scales?.pln),
+      soc: toRecordScale(scored.scales.SOC, evalRecord.scales?.soc),
+      st: toRecordScale(scored.scales.ST, evalRecord.scales?.st)
+    };
 
     setEvalRecord({
       ...evalRecord,
       responses: newResponses,
-      scales: {
-        vis: calculateSPMScaleScore(visRaw, 40),
-        hea: calculateSPMScaleScore(heaRaw, 40),
-        tou: calculateSPMScaleScore(touRaw, 40),
-        ts: calculateSPMScaleScore(tsRaw, 40),
-        bod: calculateSPMScaleScore(bodRaw, 40),
-        bal: calculateSPMScaleScore(balRaw, 40),
-        st: calculateSPMScaleScore(stRaw, 240),
-        pln: calculateSPMScaleScore(plnRaw, 40),
-        soc: calculateSPMScaleScore(socRaw, 40)
-      }
+      scales: nextScales
     });
   };
 
@@ -280,24 +324,62 @@ export const SPMEvaluationSection: React.FC<SPMEvaluationSectionProps> = ({
     recalculateScalesFromResponses(filled);
   };
 
-  const handleScoreChange = (scaleKey: keyof SPMEvaluationRecord['scales'], rawValue: number) => {
+  const handleScoreChange = (scaleKey: keyof SPMEvaluationRecord['scales'], rawStr: string) => {
     if (!evalRecord) return;
-    const max = scaleKey === 'st' ? 240 : 40;
-    const newScore = calculateSPMScaleScore(rawValue, max);
-    const updatedScales = {
+    const normMap: Record<keyof SPMEvaluationRecord['scales'], SPMNormScaleKey> = {
+      vis: 'VIS',
+      hea: 'HEA',
+      tou: 'TOU',
+      ts: 'TS',
+      bod: 'BOD',
+      bal: 'BAL',
+      st: 'ST',
+      pln: 'PLA',
+      soc: 'SOC'
+    };
+
+    if (rawStr.trim() === '') {
+      const updatedScales = { ...evalRecord.scales, [scaleKey]: null };
+      if (scaleKey !== 'st' && scaleKey !== 'pln' && scaleKey !== 'soc') {
+        updatedScales.st = null;
+      }
+      setEvalRecord({ ...evalRecord, scales: updatedScales });
+      return;
+    }
+
+    const rawValue = parseInt(rawStr, 10);
+    if (Number.isNaN(rawValue)) return;
+
+    const normScale = normMap[scaleKey];
+    const newScore = calculateSPMScaleScore(rawValue, currentNormKey, normScale);
+    const updatedScales: SPMEvaluationRecord['scales'] = {
       ...evalRecord.scales,
       [scaleKey]: newScore
     };
-    if (scaleKey !== 'st' && scaleKey !== 'pln' && scaleKey !== 'soc') {
-      const newStRaw =
-        (updatedScales.vis?.raw ?? 0) +
-        (updatedScales.hea?.raw ?? 0) +
-        (updatedScales.tou?.raw ?? 0) +
-        (updatedScales.ts?.raw ?? 0) +
-        (updatedScales.bod?.raw ?? 0) +
-        (updatedScales.bal?.raw ?? 0);
-      updatedScales.st = calculateSPMScaleScore(newStRaw, 240);
+
+    // Solo actualizar ST automáticamente si los 6 sistemas sensoriales tienen puntaje bruto ingresado
+    const visRaw = scaleKey === 'vis' ? rawValue : updatedScales.vis?.raw;
+    const heaRaw = scaleKey === 'hea' ? rawValue : updatedScales.hea?.raw;
+    const touRaw = scaleKey === 'tou' ? rawValue : updatedScales.tou?.raw;
+    const tsRaw = scaleKey === 'ts' ? rawValue : updatedScales.ts?.raw;
+    const bodRaw = scaleKey === 'bod' ? rawValue : updatedScales.bod?.raw;
+    const balRaw = scaleKey === 'bal' ? rawValue : updatedScales.bal?.raw;
+
+    if (
+      scaleKey !== 'st' &&
+      scaleKey !== 'pln' &&
+      scaleKey !== 'soc' &&
+      typeof visRaw === 'number' && visRaw > 0 &&
+      typeof heaRaw === 'number' && heaRaw > 0 &&
+      typeof touRaw === 'number' && touRaw > 0 &&
+      typeof tsRaw === 'number' && tsRaw > 0 &&
+      typeof bodRaw === 'number' && bodRaw > 0 &&
+      typeof balRaw === 'number' && balRaw > 0
+    ) {
+      const newStRaw = visRaw + heaRaw + touRaw + tsRaw + bodRaw + balRaw;
+      updatedScales.st = calculateSPMScaleScore(newStRaw, currentNormKey, 'ST');
     }
+
     setEvalRecord({
       ...evalRecord,
       scales: updatedScales
@@ -307,48 +389,50 @@ export const SPMEvaluationSection: React.FC<SPMEvaluationSectionProps> = ({
   const handleSave = async () => {
     if (!evalRecord) return;
     setSaving(true);
+    setSaveError(null);
+    setSavedSuccess(false);
     try {
+      const targetDate = (evaluationDate || new Date().toISOString().slice(0, 10)).slice(0, 10);
+      const targetId = buildSPMDocId(patient.id, activeCategory, formContext, targetDate);
       const toSave: SPMEvaluationRecord = {
         ...evalRecord,
+        id: targetId,
+        patientId: patient.id,
+        patientName: `${patient.firstName} ${patient.lastName}`.trim(),
+        patientBirthDate: patient.birthDate,
+        ageMonths: totalMonths,
         ageCategory: activeCategory,
         formTitle: getCategoryTitle(activeCategory),
         formContext,
         evaluatorName,
         includeInReport,
         responses: itemResponses,
-        evaluationDate: new Date().toISOString().slice(0, 10)
+        evaluationDate: targetDate
       };
-      await spmEvaluationService.saveSPMEvaluation(toSave);
+      const saved = await spmEvaluationService.saveSPMEvaluation(toSave);
+      const refreshed = await spmEvaluationService.loadSPMEvaluationsForPatient(patient.id);
+      setSavedHistory(refreshed);
+      setEvalRecord(saved);
       if (onSaveEvaluation) {
-        onSaveEvaluation(toSave);
+        onSaveEvaluation(saved);
       }
       setSavedSuccess(true);
-      setTimeout(() => setSavedSuccess(false), 3000);
+      setTimeout(() => setSavedSuccess(false), 4000);
     } catch (err: any) {
-      console.error('Error al guardar evaluación SPM:', err);
+      setSaveError(err?.message || 'Error al guardar evaluación SPM en Firebase.');
     } finally {
       setSaving(false);
     }
   };
 
-  const getCategoryTitle = (cat: SPMAgeCategory) => {
-    switch (cat) {
-      case 'bebes_4_9':
-        return 'SPM-2 Bebés (4 a 9 meses)';
-      case 'toddler_10_30':
-        return 'SPM-2 Niños Pequeños (10 a 30 meses)';
-      case 'preescolar_2_5':
-        return 'SPM-Preescolar (2 a 5 años)';
-      case 'escolar_5_12':
-        return 'SPM Escolar (5 a 12 años)';
-      case 'adolescente_adulto':
-        return 'SPM-2 Adolescente / Adulto (12+ años)';
-    }
+  const handleStartNewEvaluation = () => {
+    const today = new Date().toISOString().slice(0, 10);
+    applyRecordToEditor(buildEmptyRecord(activeCategory, formContext, today));
   };
 
   const scalesList: {
     key: keyof SPMEvaluationRecord['scales'];
-    scaleCode: string;
+    scaleCode: SPMNormScaleKey;
     name: string;
     code: string;
     icon: any;
@@ -357,13 +441,37 @@ export const SPMEvaluationSection: React.FC<SPMEvaluationSectionProps> = ({
     { key: 'vis', scaleCode: 'VIS', name: 'Visión', code: 'VIS', icon: Eye, desc: 'Filtro visual, seguimiento y respuesta a luces' },
     { key: 'hea', scaleCode: 'HEA', name: 'Audición (Oído)', code: 'HEA', icon: Volume2, desc: 'Tolerancia a sonidos domésticos y orientación auditiva' },
     { key: 'tou', scaleCode: 'TOU', name: 'Tacto', code: 'TOU', icon: Hand, desc: 'Tolerancia a texturas, ropa, higiene y contacto' },
-    { key: 'ts', scaleCode: 'TS', name: 'Gusto y Olfato', code: 'T&S', icon: Coffee, desc: 'Reacción a sabores, olores y consistencias' },
+    { key: 'ts', scaleCode: 'TS', name: 'Gusto y Olfato', code: 'T&S', icon: Coffee, desc: currentNormSpec.hasStandaloneTScoreForTS ? 'Reacción a sabores, olores y consistencias' : 'Aporta puntos brutos directos al Total Sensorial (sin T independiente en esta edad)' },
     { key: 'bod', scaleCode: 'BOD', name: 'Conciencia del Cuerpo', code: 'BOD', icon: Activity, desc: 'Propiocepción, tono postural y graduación de fuerza' },
     { key: 'bal', scaleCode: 'BAL', name: 'Equilibrio y Movimiento', code: 'BAL', icon: Brain, desc: 'Control vestibular, giros, mecerse y control cefálico' },
-    { key: 'st', scaleCode: 'ST', name: 'Total Sensorial', code: 'ST', icon: Sparkles, desc: 'Suma compuesta de VIS + HEA + TOU + T&S + BOD + BAL' },
+    { key: 'st', scaleCode: 'ST', name: 'Total Sensorial', code: 'ST', icon: Sparkles, desc: 'Suma exclusiva de los 6 sistemas: VIS + HEA + TOU + T&S + BOD + BAL (sin SOC ni PLA)' },
     { key: 'pln', scaleCode: 'PLA', name: 'Planificación e Ideas', code: 'PLN', icon: ClipboardCheck, desc: 'Ideación, exploración de objetos e imitación motora' },
     { key: 'soc', scaleCode: 'SOC', name: 'Participación Social', code: 'SOC', icon: Users, desc: 'Contacto visual, sonrisas, atención conjunta y corregulación' }
   ];
+
+  // Cálculo normativo en vivo para mostrar siempre valores exactos sin mutar registros antiguos guardados
+  const liveScoredDetails = useMemo(() => {
+    const answered = Object.keys(itemResponses).length;
+    if (answered > 0) {
+      return scoreSPMQuestionnaire({
+        answers: itemResponses,
+        questions: currentQuestions,
+        ageCategory: activeCategory,
+        ageMonths: totalMonths,
+        formContext
+      }).scales;
+    }
+    return null;
+  }, [itemResponses, currentQuestions, activeCategory, totalMonths, formContext]);
+
+  const legacyResolvedDisplay = useMemo(() => {
+    if (!evalRecord) return null;
+    return resolveClinicalSPMForDisplay({
+      ageMonths: totalMonths,
+      questionsLookup: getSPMQuestions,
+      spmRecords: [evalRecord]
+    });
+  }, [evalRecord, totalMonths]);
 
   const answeredCount = Object.keys(itemResponses).length;
   const pdfInfo = getCategoryPdfInfo(activeCategory);
@@ -424,10 +532,58 @@ export const SPMEvaluationSection: React.FC<SPMEvaluationSectionProps> = ({
 
       {savedSuccess && (
         <div className="p-3 bg-emerald-50 border border-emerald-300 rounded-2xl text-xs font-bold text-emerald-900 flex items-center gap-2 animate-fadeIn">
-          <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-          <span>✓ Evaluación {getCategoryTitle(activeCategory)} guardada con éxito en Firebase y vinculada al Informe Final.</span>
+          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+          <span>✓ Evaluación {getCategoryTitle(activeCategory)} ({formatDateDMY(evaluationDate)}) guardada con éxito en Firebase y vinculada al Informe Final.</span>
         </div>
       )}
+
+      {saveError && (
+        <div className="p-3 bg-rose-50 border border-rose-300 rounded-2xl text-xs font-bold text-rose-900 flex items-center justify-between gap-2">
+          <span>Error de Firebase SPM: {saveError}</span>
+          <button type="button" onClick={() => setSaveError(null)} className="cursor-pointer opacity-70 hover:opacity-100">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Historial de evaluaciones SPM guardadas para este usuario */}
+      <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-black text-slate-700">
+            Evaluaciones SPM guardadas ({savedHistory.length}):
+          </span>
+          {loadingHistory ? (
+            <span className="text-slate-500">Cargando desde Firestore...</span>
+          ) : savedHistory.length === 0 ? (
+            <span className="text-slate-500 italic">Sin evaluaciones SPM guardadas para este usuario. Complete las respuestas y guarde en Firebase.</span>
+          ) : (
+            savedHistory.map((rec) => {
+              const isCurrent = evalRecord?.id === rec.id;
+              return (
+                <button
+                  key={rec.id}
+                  type="button"
+                  onClick={() => applyRecordToEditor(rec)}
+                  className={`px-3 py-1.5 rounded-xl font-bold border transition-colors cursor-pointer ${
+                    isCurrent
+                      ? 'bg-purple-700 text-white border-purple-700 shadow-2xs'
+                      : 'bg-white text-slate-700 border-slate-300 hover:bg-purple-50'
+                  }`}
+                >
+                  {rec.formTitle} · {rec.formContext} · {formatDateDMY(rec.evaluationDate)}
+                </button>
+              );
+            })
+          )}
+        </div>
+        <button
+          type="button"
+          onClick={handleStartNewEvaluation}
+          className="px-3 py-1.5 rounded-xl bg-white hover:bg-purple-50 text-purple-800 border border-purple-300 font-bold cursor-pointer"
+        >
+          + Nueva Evaluación SPM
+        </button>
+      </div>
 
       {/* 2. Age Form Selector Tabs */}
       <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-xs space-y-4">
@@ -436,7 +592,7 @@ export const SPMEvaluationSection: React.FC<SPMEvaluationSectionProps> = ({
             1. Selecciona el Formulario SPM según Rango de Edad:
           </label>
           <span className="text-[11px] font-semibold text-slate-500">
-            Haz clic en cualquier rango etario para ver su cuestionario específico (incluye Bebés 4-9 meses y 10-30 meses)
+            Cada formulario y fecha se guarda de forma independiente en Firebase (no sobrescribe otros rangos o fechas)
           </span>
         </div>
 
@@ -444,14 +600,12 @@ export const SPMEvaluationSection: React.FC<SPMEvaluationSectionProps> = ({
           {(['bebes_4_9', 'toddler_10_30', 'preescolar_2_5', 'escolar_5_12', 'adolescente_adulto'] as SPMAgeCategory[]).map(cat => {
             const isAuto = autoRecommendation.category === cat;
             const isSelected = activeCategory === cat;
+            const hasSavedForCat = savedHistory.some(r => r.ageCategory === cat);
             return (
               <button
                 key={cat}
                 type="button"
-                onClick={() => {
-                  setActiveCategory(cat);
-                  setSelectedScaleFilter('ALL');
-                }}
+                onClick={() => switchFormSelection(cat, formContext)}
                 className={`p-3.5 rounded-2xl border text-left transition-all cursor-pointer relative ${
                   isSelected
                     ? 'border-purple-600 bg-purple-50 text-purple-950 shadow-sm ring-2 ring-purple-400'
@@ -471,6 +625,11 @@ export const SPMEvaluationSection: React.FC<SPMEvaluationSectionProps> = ({
                   {cat === 'escolar_5_12' && '🧒 Escolar 5 a 12 años (75 ítems)'}
                   {cat === 'adolescente_adulto' && '🧑 Adolescente/Adulto 12+ años'}
                 </span>
+                {hasSavedForCat && (
+                  <span className="inline-block mt-1.5 text-[10px] font-black text-purple-800 bg-purple-100 px-2 py-0.5 rounded-md">
+                    ✓ Guardado
+                  </span>
+                )}
               </button>
             );
           })}
@@ -521,13 +680,26 @@ export const SPMEvaluationSection: React.FC<SPMEvaluationSectionProps> = ({
           </div>
         </div>
 
-        {/* Evaluator Context & View Mode Switcher */}
-        <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 pt-2 border-t border-slate-100 text-xs">
+        {/* Evaluator Context, Date & View Mode Switcher */}
+        <div className="grid grid-cols-1 sm:grid-cols-5 gap-3 pt-2 border-t border-slate-100 text-xs">
+          <div>
+            <label className="font-bold text-slate-600 block text-[11px]">Fecha de Evaluación SPM:</label>
+            <input
+              type="date"
+              value={evaluationDate}
+              onChange={(e) => {
+                const nextD = e.target.value || new Date().toISOString().slice(0, 10);
+                switchFormSelection(activeCategory, formContext, nextD);
+              }}
+              className="w-full mt-1 px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl font-medium"
+            />
+          </div>
+
           <div>
             <label className="font-bold text-slate-600 block text-[11px]">Entorno / Contexto:</label>
             <select
               value={formContext}
-              onChange={(e) => setFormContext(e.target.value as any)}
+              onChange={(e) => switchFormSelection(activeCategory, e.target.value as any, evaluationDate)}
               className="w-full mt-1 px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl font-medium"
             >
               <option value="Hogar / Padres">Hogar / Padres (Cuidador)</option>
@@ -588,7 +760,7 @@ export const SPMEvaluationSection: React.FC<SPMEvaluationSectionProps> = ({
               className="w-4 h-4 text-purple-600 rounded-md cursor-pointer"
             />
             <label htmlFor="include_in_report_check" className="font-bold text-slate-800 text-xs cursor-pointer">
-              Incluir resultados en el Informe Final
+              Incluir en Informe Final
             </label>
           </div>
         </div>
@@ -784,10 +956,27 @@ export const SPMEvaluationSection: React.FC<SPMEvaluationSectionProps> = ({
               </thead>
               <tbody className="divide-y divide-slate-100 text-slate-800">
                 {scalesList.map(sc => {
-                  const currentScore = evalRecord?.scales[sc.key] || calculateSPMScaleScore(14);
+                  const liveDetail = liveScoredDetails ? liveScoredDetails[sc.scaleCode] : null;
+                  const normalizedScale = legacyResolvedDisplay?.scales[sc.scaleCode];
+                  const savedScale = evalRecord?.scales?.[sc.key] || null;
+
+                  const displayRaw = liveDetail
+                    ? liveDetail.raw
+                    : normalizedScale?.raw ?? savedScale?.raw ?? null;
+                  const displayT = liveDetail
+                    ? liveDetail.tScore
+                    : normalizedScale?.tScore ?? savedScale?.tScore ?? null;
+                  const displayRange = liveDetail
+                    ? liveDetail.range
+                    : normalizedScale?.range ?? savedScale?.range ?? null;
+                  const displayInterp = liveDetail
+                    ? liveDetail.interpretation
+                    : savedScale?.interpretation || 'Responda las preguntas o ingrese el puntaje bruto de la escala para obtener el Puntaje T oficial.';
+
+                  const isTsOnlyST = sc.scaleCode === 'TS' && !currentNormSpec.hasStandaloneTScoreForTS;
                   const IconComponent = sc.icon;
-                  const isModerate = currentScore.tScore >= 60 && currentScore.tScore < 70;
-                  const isSevere = currentScore.tScore >= 70;
+                  const isModerate = typeof displayT === 'number' && displayT >= 60 && displayT < 70;
+                  const isSevere = typeof displayT === 'number' && displayT >= 70;
 
                   return (
                     <tr key={sc.key} className="hover:bg-slate-50/60">
@@ -809,43 +998,64 @@ export const SPMEvaluationSection: React.FC<SPMEvaluationSectionProps> = ({
                       <td className="py-3 px-3 text-center">
                         <input
                           type="number"
-                          min={sc.key === 'st' ? 60 : 10}
-                          max={sc.key === 'st' ? 240 : 40}
-                          value={currentScore.raw}
-                          onChange={(e) => handleScoreChange(sc.key, parseInt(e.target.value) || 10)}
+                          min={sc.key === 'st' ? 42 : 4}
+                          max={sc.key === 'st' ? 240 : 56}
+                          value={displayRaw ?? ''}
+                          placeholder="—"
+                          onChange={(e) => handleScoreChange(sc.key, e.target.value)}
                           className="w-16 px-2 py-1 bg-slate-50 border border-slate-300 rounded-lg text-center font-mono font-bold text-xs focus:ring-2 focus:ring-purple-500"
                         />
                       </td>
 
                       {/* T-score */}
                       <td className="py-3 px-3 text-center font-mono font-black text-sm">
-                        <span className={`px-2 py-0.5 rounded-md ${
-                          isSevere 
-                            ? 'bg-rose-100 text-rose-800 border border-rose-300'
-                            : isModerate
-                            ? 'bg-amber-100 text-amber-800 border border-amber-300'
-                            : 'bg-emerald-100 text-emerald-800 border border-emerald-300'
-                        }`}>
-                          {currentScore.tScore} T
-                        </span>
+                        {isTsOnlyST ? (
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 border border-slate-200">
+                            Solo suma ST
+                          </span>
+                        ) : typeof displayT === 'number' ? (
+                          <span className={`px-2 py-0.5 rounded-md ${
+                            isSevere
+                              ? 'bg-rose-100 text-rose-800 border border-rose-300'
+                              : isModerate
+                              ? 'bg-amber-100 text-amber-800 border border-amber-300'
+                              : 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                          }`}>
+                            {displayT} T
+                          </span>
+                        ) : (
+                          <span className="text-xs font-semibold text-slate-400">
+                            {liveDetail && liveDetail.answeredCount > 0 && !liveDetail.isComplete ? 'Incompleto' : 'Sin evaluar'}
+                          </span>
+                        )}
                       </td>
 
                       {/* Range */}
                       <td className="py-3 px-3">
-                        <span className={`inline-block px-2.5 py-0.5 rounded-full font-bold text-[11px] ${
-                          isSevere 
-                            ? 'bg-rose-50 text-rose-700 border border-rose-200'
-                            : isModerate
-                            ? 'bg-amber-50 text-amber-700 border border-amber-200'
-                            : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                        }`}>
-                          {currentScore.range}
-                        </span>
+                        {isTsOnlyST ? (
+                          <span className="inline-block px-2.5 py-0.5 rounded-full font-bold text-[11px] bg-slate-100 text-slate-600 border border-slate-200">
+                            Incluido en Total Sensorial
+                          </span>
+                        ) : displayRange ? (
+                          <span className={`inline-block px-2.5 py-0.5 rounded-full font-bold text-[11px] ${
+                            isSevere
+                              ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                              : isModerate
+                              ? 'bg-amber-50 text-amber-700 border border-amber-200'
+                              : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                          }`}>
+                            {displayRange}
+                          </span>
+                        ) : (
+                          <span className="inline-block px-2.5 py-0.5 rounded-full font-bold text-[11px] bg-slate-100 text-slate-500 border border-slate-200">
+                            {liveDetail && liveDetail.answeredCount > 0 && !liveDetail.isComplete ? 'Incompleto (≥4 omitidos)' : 'Sin evaluar'}
+                          </span>
+                        )}
                       </td>
 
                       {/* Interpretation */}
                       <td className="py-3 px-3 text-slate-600 text-[11px] leading-relaxed">
-                        {currentScore.interpretation}
+                        {displayInterp}
                       </td>
                     </tr>
                   );
@@ -857,14 +1067,20 @@ export const SPMEvaluationSection: React.FC<SPMEvaluationSectionProps> = ({
           {/* Simple Bar Chart of T-Scores */}
           <div className="pt-4 border-t border-slate-100 space-y-2">
             <span className="text-xs font-bold text-slate-800 block">
-              Gráfico de Perfil SPM: Puntuaciones T por Escala ({getCategoryTitle(activeCategory)})
+              Gráfico de Perfil SPM: Puntuaciones T por Escala ({currentNormSpec.title})
             </span>
             <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200 space-y-2">
               {scalesList.map(sc => {
-                const currentScore = evalRecord?.scales[sc.key] || calculateSPMScaleScore(14);
-                const pct = Math.min(100, Math.max(0, ((currentScore.tScore - 40) / 40) * 100));
-                const isSevere = currentScore.tScore >= 70;
-                const isModerate = currentScore.tScore >= 60 && currentScore.tScore < 70;
+                const liveDetail = liveScoredDetails ? liveScoredDetails[sc.scaleCode] : null;
+                const normalizedScale = legacyResolvedDisplay?.scales[sc.scaleCode];
+                const savedScale = evalRecord?.scales?.[sc.key] || null;
+                const displayT = liveDetail
+                  ? liveDetail.tScore
+                  : normalizedScale?.tScore ?? savedScale?.tScore ?? null;
+
+                const pct = typeof displayT === 'number' ? Math.min(100, Math.max(0, ((displayT - 40) / 40) * 100)) : 0;
+                const isSevere = typeof displayT === 'number' && displayT >= 70;
+                const isModerate = typeof displayT === 'number' && displayT >= 60 && displayT < 70;
 
                 return (
                   <div key={sc.key} className="flex items-center gap-2 text-xs">
@@ -874,15 +1090,21 @@ export const SPMEvaluationSection: React.FC<SPMEvaluationSectionProps> = ({
                     <div className="flex-1 bg-slate-200 rounded-full h-3 overflow-hidden relative">
                       <div className="absolute top-0 bottom-0 left-[50%] w-0.5 bg-amber-500 z-10" title="Corte Dificultad Moderada (60T)" />
                       <div className="absolute top-0 bottom-0 left-[75%] w-0.5 bg-rose-500 z-10" title="Corte Dificultad Severa (70T)" />
-                      <div
-                        className={`h-full rounded-full transition-all duration-300 ${
-                          isSevere ? 'bg-rose-500' : isModerate ? 'bg-amber-500' : 'bg-emerald-500'
-                        }`}
-                        style={{ width: `${pct}%` }}
-                      />
+                      {typeof displayT === 'number' && (
+                        <div
+                          className={`h-full rounded-full transition-all duration-300 ${
+                            isSevere ? 'bg-rose-500' : isModerate ? 'bg-amber-500' : 'bg-emerald-500'
+                          }`}
+                          style={{ width: `${pct}%` }}
+                        />
+                      )}
                     </div>
-                    <span className="w-12 text-right font-mono font-bold text-slate-800 text-[11px]">
-                      {currentScore.tScore} T
+                    <span className="w-20 text-right font-mono font-bold text-slate-800 text-[11px]">
+                      {typeof displayT === 'number'
+                        ? `${displayT} T`
+                        : sc.scaleCode === 'TS' && !currentNormSpec.hasStandaloneTScoreForTS
+                        ? 'Solo ST'
+                        : 'Sin eval.'}
                     </span>
                   </div>
                 );

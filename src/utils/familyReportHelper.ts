@@ -1,5 +1,7 @@
 import { ComprehensiveReport, ProgressNote } from '../types';
 import { calculatePatientAge, formatDateDMY } from './ageHelper';
+import { getSPMQuestions } from '../data/spmQuestionnaires';
+import { resolveClinicalSPMForDisplay } from './spmScoringHelper';
 
 export interface FamilyThreeLineSummary {
   arrival: string;
@@ -99,14 +101,19 @@ export function getFamilyThreeLineSummary(
 }
 
 /**
- * Extracts traffic light items from Da Fonseca BPM and SPM Sensory Profile
+ * Extracts traffic light items ONLY from actually registered Da Fonseca BPM and normative SPM scores
  */
 export function getFamilyTrafficLightItems(report: ComprehensiveReport): FamilyTrafficLightItem[] {
   const bpm = report.evaluations?.daFonsecaBpm;
-  const spm = report.evaluations?.spmSensoryMeasure;
+  const ageInfo = calculatePatientAge(report.patientBirthDate);
+  const spmDisplay = resolveClinicalSPMForDisplay({
+    spmData: report.evaluations?.spmSensoryMeasure,
+    ageMonths: ageInfo.totalMonths,
+    questionsLookup: getSPMQuestions
+  });
   const items: FamilyTrafficLightItem[] = [];
 
-  if (bpm?.finePraxiaScore !== undefined) {
+  if (typeof bpm?.finePraxiaScore === 'number') {
     const score = bpm.finePraxiaScore;
     items.push({
       areaName: 'Manos y Dedos',
@@ -117,7 +124,7 @@ export function getFamilyTrafficLightItems(report: ComprehensiveReport): FamilyT
     });
   }
 
-  if (bpm?.globalPraxiaScore !== undefined) {
+  if (typeof bpm?.globalPraxiaScore === 'number') {
     const score = bpm.globalPraxiaScore;
     items.push({
       areaName: 'Coordinación General',
@@ -128,7 +135,7 @@ export function getFamilyTrafficLightItems(report: ComprehensiveReport): FamilyT
     });
   }
 
-  if (bpm?.equilibriumScore !== undefined) {
+  if (typeof bpm?.equilibriumScore === 'number') {
     const score = bpm.equilibriumScore;
     items.push({
       areaName: 'Equilibrio y Estabilidad',
@@ -139,20 +146,26 @@ export function getFamilyTrafficLightItems(report: ComprehensiveReport): FamilyT
     });
   }
 
-  if (bpm?.bodyNotionScore !== undefined || spm?.bodyAwarenessScore !== undefined) {
-    const spmBody = spm?.bodyAwarenessScore ?? 60;
-    const bpmBody = bpm?.bodyNotionScore ?? 2.6;
-    const isChallenging = spmBody >= 60 || bpmBody < 3;
+  const spmBodT = spmDisplay.scales.BOD?.tScore ?? null;
+  if (typeof bpm?.bodyNotionScore === 'number' || typeof spmBodT === 'number') {
+    const hasBpm = typeof bpm?.bodyNotionScore === 'number';
+    const hasSpm = typeof spmBodT === 'number';
+    const isSevere = hasSpm && spmBodT! >= 70;
+    const isChallenging = (hasSpm && spmBodT! >= 60) || (hasBpm && bpm!.bodyNotionScore! < 3);
+    const pct = hasBpm
+      ? Math.min(100, Math.round((bpm!.bodyNotionScore! / 4) * 100))
+      : Math.max(25, Math.min(100, Math.round(100 - ((spmBodT! - 40) / 40) * 70)));
+
     items.push({
       areaName: 'Conciencia del Cuerpo',
       parentExplanation: 'Propiocepción (saber ubicar las partes del cuerpo y regular cuánta fuerza aplicar)',
-      status: isChallenging ? 'amarillo' : 'verde',
+      status: isSevere ? 'rojo' : isChallenging ? 'amarillo' : 'verde',
       statusLabel: isChallenging ? 'Aprendiendo a graduar la fuerza corporal' : 'Buena noción de su cuerpo',
-      levelPercent: Math.min(100, Math.round((bpmBody / 4) * 100))
+      levelPercent: pct
     });
   }
 
-  if (bpm?.spatialTemporalScore !== undefined) {
+  if (typeof bpm?.spatialTemporalScore === 'number') {
     const score = bpm.spatialTemporalScore;
     items.push({
       areaName: 'Organización en el Espacio',
@@ -163,7 +176,7 @@ export function getFamilyTrafficLightItems(report: ComprehensiveReport): FamilyT
     });
   }
 
-  if (bpm?.lateralityScore !== undefined) {
+  if (typeof bpm?.lateralityScore === 'number') {
     const score = bpm.lateralityScore;
     items.push({
       areaName: 'Preferencia de Lado',
@@ -178,56 +191,54 @@ export function getFamilyTrafficLightItems(report: ComprehensiveReport): FamilyT
 }
 
 /**
- * Extracts comparative bars (Initial vs Current/Final)
+ * Extracts comparative items ONLY when real registered scores exist (never invents baselines).
  */
 export function getFamilyComparativeItems(report: ComprehensiveReport): FamilyComparativeItem[] {
   const bpm = report.evaluations?.daFonsecaBpm;
   if (!bpm) return [];
 
-  const items: FamilyComparativeItem[] = [
+  const candidates: Array<{
+    areaName: string;
+    parentExplanation: string;
+    score?: number;
+  }> = [
     {
       areaName: 'Fuerza y Firmeza Muscular',
       parentExplanation: 'Tono muscular (fuerza justa para sostenerse erguido/a sin fatigarse)',
-      initialScore: 2.2,
-      currentScore: bpm.tonicityScore ?? 3.1,
-      maxScore: 4.0,
-      unit: 'pts'
+      score: bpm.tonicityScore
     },
     {
       areaName: 'Equilibrio al Moverse',
       parentExplanation: 'Control postural (estabilidad al saltar y balancearse)',
-      initialScore: 1.8,
-      currentScore: bpm.equilibriumScore ?? 2.8,
-      maxScore: 4.0,
-      unit: 'pts'
+      score: bpm.equilibriumScore
     },
     {
       areaName: 'Precisión con Manos y Dedos',
       parentExplanation: 'Motricidad fina (agilidad digital y coordinación bimanual)',
-      initialScore: 2.4,
-      currentScore: bpm.finePraxiaScore ?? 3.2,
-      maxScore: 4.0,
-      unit: 'pts'
+      score: bpm.finePraxiaScore
     },
     {
       areaName: 'Coordinación Corporal Total',
       parentExplanation: 'Praxia global (armonía al saltar, trepar y desplazarse)',
-      initialScore: 1.9,
-      currentScore: bpm.globalPraxiaScore ?? 2.7,
-      maxScore: 4.0,
-      unit: 'pts'
+      score: bpm.globalPraxiaScore
     },
     {
       areaName: 'Organización en el Espacio',
       parentExplanation: 'Noción espacial (orientación en circuitos y secuencias)',
-      initialScore: 1.5,
-      currentScore: bpm.spatialTemporalScore ?? 2.0,
-      maxScore: 4.0,
-      unit: 'pts'
+      score: bpm.spatialTemporalScore
     }
   ];
 
-  return items;
+  return candidates
+    .filter((c): c is { areaName: string; parentExplanation: string; score: number } => typeof c.score === 'number')
+    .map((c) => ({
+      areaName: c.areaName,
+      parentExplanation: c.parentExplanation,
+      initialScore: c.score,
+      currentScore: c.score,
+      maxScore: 4.0,
+      unit: 'pts'
+    }));
 }
 
 /**

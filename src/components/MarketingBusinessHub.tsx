@@ -6,8 +6,18 @@ import {
   SessionPackageOffering,
   InquiryProcessStatus,
   ReferralStatus,
-  BusinessTaskStatus
+  BusinessTaskStatus,
+  User,
+  PatientAnamnesis,
+  ClinicalEvaluations,
+  ProgressNote,
+  ProgressReportRecord,
+  AdaptiveWeeklyPlanRecord,
+  PsychomotorWorkshopGroup,
+  PsychomotorParticipant,
+  PsychomotorWorkshopSession
 } from '../types';
+import { computeAnonymizedClinicalMarketingInsights } from '../utils/clinicalMarketingInsightsHelper';
 import { 
   INITIAL_MONTH1_GOALS, 
   INITIAL_REFERRAL_CONTACTS, 
@@ -19,6 +29,7 @@ import {
 } from '../data/marketingData';
 import { auth } from '../services/firebase';
 import { firebaseClinicalService } from '../services/firebaseClinicalService';
+import { useMemo } from 'react';
 import { 
   TrendingUp, 
   Target, 
@@ -47,7 +58,55 @@ import {
 } from 'lucide-react';
 import { MonthlyContentPlanView } from './MonthlyContentPlanView';
 
-export const MarketingBusinessHub: React.FC = () => {
+interface MarketingBusinessHubProps {
+  patients?: User[];
+  anamnesisData?: Record<string, PatientAnamnesis>;
+  evaluationsData?: Record<string, ClinicalEvaluations>;
+  progressNotes?: ProgressNote[];
+  progressReports?: ProgressReportRecord[];
+  adaptiveWeeklyPlans?: AdaptiveWeeklyPlanRecord[];
+  workshopGroups?: PsychomotorWorkshopGroup[];
+  workshopParticipants?: PsychomotorParticipant[];
+  workshopSessions?: PsychomotorWorkshopSession[];
+}
+
+export const MarketingBusinessHub: React.FC<MarketingBusinessHubProps> = ({
+  patients = [],
+  anamnesisData = {},
+  evaluationsData = {},
+  progressNotes = [],
+  progressReports = [],
+  adaptiveWeeklyPlans = [],
+  workshopGroups = [],
+  workshopParticipants = [],
+  workshopSessions = []
+}) => {
+  const clinicalInsights = useMemo(
+    () =>
+      computeAnonymizedClinicalMarketingInsights({
+        patients,
+        anamnesisData,
+        evaluationsData,
+        progressNotes,
+        progressReports,
+        adaptiveWeeklyPlans,
+        workshopGroups,
+        workshopParticipants,
+        workshopSessions
+      }),
+    [
+      patients,
+      anamnesisData,
+      evaluationsData,
+      progressNotes,
+      progressReports,
+      adaptiveWeeklyPlans,
+      workshopGroups,
+      workshopParticipants,
+      workshopSessions
+    ]
+  );
+
   // Navigation Sub-tab inside Marketing
   const [activeSection, setActiveSection] = useState<
     'goals_dashboard' | 'referrals' | 'crm_inquiries' | 'tasks_schedule' | 'sales_strategy' | 'meta_ads' | 'group_service' | 'content_plans'
@@ -284,10 +343,10 @@ Enviar mensaje por WhatsApp para agendar evaluación presencial.`;
             </div>
             <h2 className="text-xl sm:text-2xl font-black tracking-tight text-white flex items-center gap-2">
               <TrendingUp className="w-6 h-6 text-sky-400" />
-              <span>Marketing, Ventas Éticas & Captación de Pacientes</span>
+              <span>Marketing, Ventas Éticas & Captación de Usuarios</span>
             </h2>
             <p className="text-xs sm:text-sm text-sky-100/90 mt-1 max-w-3xl leading-relaxed">
-              Consolidación de las 3 áreas prioritarias del asesoramiento: <strong>1. Captación Directa</strong> (Motor de derivadores y ex-pacientes), <strong>2. Confianza Digital</strong> (Meta Ads, contenido y WhatsApp) y <strong>3. Preparación del Nuevo Servicio Grupal</strong>.
+              Consolidación de las 3 áreas prioritarias del asesoramiento: <strong>1. Captación Directa</strong> (Motor de derivadores y ex-usuarios), <strong>2. Confianza Digital</strong> (Meta Ads, contenido y WhatsApp) y <strong>3. Preparación del Nuevo Servicio Grupal</strong>.
             </p>
           </div>
 
@@ -323,7 +382,7 @@ Enviar mensaje por WhatsApp para agendar evaluación presencial.`;
             <div>
               <strong className="text-white block font-bold">Captación Directa</strong>
               <span className="text-sky-200 text-[11px] block mt-0.5">
-                Alianzas con pediatras y neurólogos en Copiapó + Reactivación de ex-pacientes.
+                Alianzas con pediatras y neurólogos en Copiapó + Reactivación de ex-usuarios.
               </span>
             </div>
           </div>
@@ -462,7 +521,7 @@ Enviar mensaje por WhatsApp para agendar evaluación presencial.`;
           {/* KPI Cards Grid */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-xs">
-              <span className="text-[10px] text-slate-500 uppercase font-bold block">Pacientes Activos</span>
+              <span className="text-[10px] text-slate-500 uppercase font-bold block">Usuarios Activos</span>
               <div className="text-2xl font-black text-slate-900 mt-1">
                 {activePatientsCount} <span className="text-xs text-slate-400 font-normal">/ meta {INITIAL_MONTH1_GOALS.activePatientsTargetMin}-{INITIAL_MONTH1_GOALS.activePatientsTargetMax}</span>
               </div>
@@ -502,6 +561,138 @@ Enviar mensaje por WhatsApp para agendar evaluación presencial.`;
             </div>
           </div>
 
+          {/* CONEXIÓN CLÍNICA ANONIMIZADA PARA CONTENIDOS */}
+          <div className="bg-gradient-to-br from-emerald-50 via-white to-sky-50 border border-emerald-200 rounded-2xl p-5 shadow-xs space-y-4">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-emerald-200/70 pb-3">
+              <div>
+                <div className="flex flex-wrap items-center gap-2 mb-1">
+                  <span className="text-[10px] font-black uppercase tracking-wider bg-emerald-600 text-white px-2.5 py-0.5 rounded-full">
+                    Conexión Clínica en Vivo
+                  </span>
+                  <span className="text-[10px] font-bold text-emerald-900 bg-emerald-100 px-2.5 py-0.5 rounded-full">
+                    Datos 100% Anonimizados · Sin nombres ni datos de contacto
+                  </span>
+                </div>
+                <h3 className="font-extrabold text-slate-900 text-sm sm:text-base">
+                  Pulso Clínico Real para Inspirar Contenidos & Talleres
+                </h3>
+                <p className="text-xs text-slate-600">
+                  Objetivos más trabajados, porcentajes reales de evolución por área, actividades con materiales caseros y tracción de talleres grupales sin exponer jamás datos personales.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveSection('content_plans')}
+                className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1.5 shrink-0 cursor-pointer"
+              >
+                <Calendar className="w-3.5 h-3.5 text-amber-300" />
+                <span>Ir al Plan de Contenidos</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+              <div className="bg-white p-3.5 rounded-xl border border-slate-200 space-y-1">
+                <span className="text-[10px] font-bold uppercase text-slate-400 block">Cohortes Etarias</span>
+                <div className="font-black text-slate-900 text-lg">{clinicalInsights.totalUsers} Usuarios</div>
+                <div className="text-[11px] text-slate-600">
+                  {clinicalInsights.ageCohorts.infants0to2} lactantes · {clinicalInsights.ageCohorts.preschoolers2to5} preescolares · {clinicalInsights.ageCohorts.schoolers6plus} escolares
+                </div>
+              </div>
+
+              <div className="bg-white p-3.5 rounded-xl border border-slate-200 space-y-1">
+                <span className="text-[10px] font-bold uppercase text-slate-400 block">Evolución por Áreas</span>
+                {clinicalInsights.totalAreaOutcomesLogged > 0 ? (
+                  <>
+                    <div className="font-black text-emerald-700 text-lg">{clinicalInsights.outcomeSummary.improvedPct}% Mejoró</div>
+                    <div className="text-[11px] text-slate-600">
+                      {clinicalInsights.outcomeSummary.maintainedPct}% se mantuvo · {clinicalInsights.outcomeSummary.regressedPct}% retrocedió ({clinicalInsights.totalAreaOutcomesLogged} reg.)
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="font-black text-slate-700 text-lg">{clinicalInsights.totalSessionsLogged} Sesiones</div>
+                    <div className="text-[11px] text-slate-500">Registra cierre por área en Progreso Diario</div>
+                  </>
+                )}
+              </div>
+
+              <div className="bg-white p-3.5 rounded-xl border border-slate-200 space-y-1">
+                <span className="text-[10px] font-bold uppercase text-slate-400 block">Pautas Adaptativas Hogar</span>
+                <div className="font-black text-indigo-700 text-lg">{clinicalInsights.adaptivePlansCount} Pautas</div>
+                <div className="text-[11px] text-slate-600 truncate">
+                  {clinicalInsights.topHomemadeMaterials.length > 0
+                    ? `Top: ${clinicalInsights.topHomemadeMaterials.slice(0, 3).map(m => m.material).join(', ')}`
+                    : 'Materiales caseros adaptados'}
+                </div>
+              </div>
+
+              <div className="bg-white p-3.5 rounded-xl border border-slate-200 space-y-1">
+                <span className="text-[10px] font-bold uppercase text-slate-400 block">Talleres Psicomotricidad</span>
+                <div className="font-black text-teal-700 text-lg">{clinicalInsights.workshopSummary.activeGroups} Grupos</div>
+                <div className="text-[11px] text-slate-600">
+                  {clinicalInsights.workshopSummary.totalParticipants} inscritos · {clinicalInsights.workshopSummary.averageAttendancePct}% asistencia
+                </div>
+              </div>
+            </div>
+
+            {/* Top goals & Anonymized Content Hooks */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
+              <div className="bg-white p-4 rounded-xl border border-slate-200 space-y-2.5">
+                <strong className="font-bold text-slate-800 block">Objetivos & Áreas Más Trabajadas (Anónimo)</strong>
+                {clinicalInsights.topWorkedGoals.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    {clinicalInsights.topWorkedGoals.map((g, i) => (
+                      <span key={i} className="px-2.5 py-1 bg-blue-50 text-blue-800 border border-blue-200 rounded-lg text-[11px] font-semibold">
+                        {g.goal} ({g.count})
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-slate-500">
+                    A medida que registres objetivos al cierre de sesión en Progreso Diario, aparecerán aquí automáticamente sin identificar a ningún niño.
+                  </p>
+                )}
+
+                {clinicalInsights.topAdaptiveActivities.length > 0 && (
+                  <div className="pt-2 border-t border-slate-100 space-y-1">
+                    <span className="text-[10px] font-bold uppercase text-slate-400 block">Actividades Casera-Adaptadas Populares</span>
+                    {clinicalInsights.topAdaptiveActivities.slice(0, 3).map((act, idx) => (
+                      <div key={idx} className="text-[11px] text-slate-700 flex items-center justify-between gap-2">
+                        <span className="truncate font-semibold">• {act.title}</span>
+                        <span className="text-[10px] text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded shrink-0">{act.materials}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="bg-white p-4 rounded-xl border border-slate-200 space-y-2.5">
+                <strong className="font-bold text-slate-800 block">Ángulos Listos para Reels / Carruseles (Sin PII)</strong>
+                <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+                  {clinicalInsights.anonymizedHooks.map(hook => (
+                    <div key={hook.id} className="p-2.5 bg-slate-50 rounded-xl border border-slate-200 space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-black uppercase text-indigo-700 bg-indigo-100 px-2 py-0.5 rounded">
+                          {hook.format} · {hook.angle}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleCopy(hook.id, `${hook.hookText}\n\n${hook.bodySummary}\n(${hook.materialsTip})`)}
+                          className="text-[10px] font-bold text-blue-700 hover:text-blue-900 flex items-center gap-1 cursor-pointer"
+                        >
+                          {copiedId === hook.id ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                          <span>{copiedId === hook.id ? 'Copiado' : 'Copiar'}</span>
+                        </button>
+                      </div>
+                      <p className="text-[11px] font-semibold text-slate-800 italic">{hook.hookText}</p>
+                      <p className="text-[10px] text-slate-500">{hook.sourceMetric}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+
           {/* Tabla de Metas del Primer Mes y Criterio de Cumplimiento */}
           <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-xs space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-slate-200 pb-3 gap-2">
@@ -531,20 +722,20 @@ Enviar mensaje por WhatsApp para agendar evaluación presencial.`;
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   <tr className="hover:bg-slate-50/80">
-                    <td className="py-3 px-3 font-bold text-slate-800">Pacientes activos</td>
-                    <td className="py-3 px-3 font-semibold text-blue-600">6 a 8 pacientes activos</td>
+                    <td className="py-3 px-3 font-bold text-slate-800">Usuarios activos</td>
+                    <td className="py-3 px-3 font-semibold text-blue-600">6 a 8 usuarios activos</td>
                     <td className="py-3 px-3 text-slate-600">Evaluación realizada + sesión pagada o pack de sesiones adquirido.</td>
                     <td className="py-3 px-3 text-right">
                       <span className="font-bold font-mono px-2 py-1 rounded bg-slate-100 text-slate-800">
-                        {activePatientsCount} / 8 pacientes
+                        {activePatientsCount} / 8 usuarios
                       </span>
                     </td>
                   </tr>
 
                   <tr className="hover:bg-slate-50/80">
-                    <td className="py-3 px-3 font-bold text-slate-800">Ex-pacientes</td>
+                    <td className="py-3 px-3 font-bold text-slate-800">Ex-usuarios</td>
                     <td className="py-3 px-3 font-semibold text-blue-600">100% contactados</td>
-                    <td className="py-3 px-3 text-slate-600">Enviar mensaje de seguimiento a todos los ex-pacientes de los últimos 12 meses.</td>
+                    <td className="py-3 px-3 text-slate-600">Enviar mensaje de seguimiento a todos los ex-usuarios de los últimos 12 meses.</td>
                     <td className="py-3 px-3 text-right">
                       <span className="font-bold font-mono px-2 py-1 rounded bg-emerald-50 text-emerald-800">
                         100% listados (Reactivación en curso)
@@ -639,7 +830,7 @@ Enviar mensaje por WhatsApp para agendar evaluación presencial.`;
                 <span>Directorio de Prospección Comercial y Derivadores (Copiapó)</span>
               </h3>
               <p className="text-xs text-slate-500">
-                Red estratégica de 30 pediatras, neurólogos, fonoaudiólogos y psicólogos en Copiapó para derivación cruzada de pacientes.
+                Red estratégica de 30 pediatras, neurólogos, fonoaudiólogos y psicólogos en Copiapó para derivación cruzada de usuarios.
               </p>
             </div>
 
@@ -776,7 +967,7 @@ Enviar mensaje por WhatsApp para agendar evaluación presencial.`;
                 <thead>
                   <tr className="border-b border-slate-200 text-slate-500 uppercase text-[10px] tracking-wider bg-slate-50">
                     <th className="py-3 px-4 font-bold">Fecha</th>
-                    <th className="py-3 px-4 font-bold">Apoderado / Paciente</th>
+                    <th className="py-3 px-4 font-bold">Apoderado / Usuario</th>
                     <th className="py-3 px-4 font-bold">Canal</th>
                     <th className="py-3 px-4 font-bold">Motivo / Derivado por</th>
                     <th className="py-3 px-4 font-bold">Estado del Proceso</th>
@@ -1227,7 +1418,7 @@ Enviar mensaje por WhatsApp para agendar evaluación presencial.`;
       {/* SECCIÓN 8: PLAN MENSUAL DE CONTENIDOS CON ANÁLISIS DE DATOS Y NICHO   */}
       {/* ===================================================================== */}
       {activeSection === 'content_plans' && (
-        <MonthlyContentPlanView />
+        <MonthlyContentPlanView clinicalInsights={clinicalInsights} />
       )}
       {/* MODAL: INGRESAR NUEVA CONSULTA DIGITAL AL CRM                         */}
       {/* ===================================================================== */}
@@ -1262,7 +1453,7 @@ Enviar mensaje por WhatsApp para agendar evaluación presencial.`;
                   />
                 </div>
                 <div>
-                  <label className="font-bold text-slate-700 block mb-1">Nombre Paciente (Niño/a)</label>
+                  <label className="font-bold text-slate-700 block mb-1">Nombre Usuario (Niño/a)</label>
                   <input
                     type="text"
                     placeholder="Ej. Mateo"
