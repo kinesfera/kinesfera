@@ -26,6 +26,7 @@ import { SPMEvaluationSection } from './SPMEvaluationSection';
 import { PsychomotorWorkshopsView } from './PsychomotorWorkshopsView';
 import { clinicalStorage } from '../utils/clinicalStorage';
 import { formatDateDMY } from '../utils/ageHelper';
+import { parseDateSortable } from '../utils/progressReportHelper';
 import { auth } from '../services/firebase';
 import { firebaseClinicalService } from '../services/firebaseClinicalService';
 import { 
@@ -184,12 +185,19 @@ export const ClinicalPortalView: React.FC<ClinicalPortalViewProps> = ({
   };
 
   const selectedPatient = patients.find(p => p.id === selectedPatientId) || patients[0];
+  const isPatientDueForProgress = (p: User) => {
+    const pNotes = progressNotes.filter(n => n.patientId === p.id);
+    const latestRep = [...progressReports]
+      .filter(r => r.patientId === p.id)
+      .sort((a, b) => parseDateSortable(b.createdDate) - parseDateSortable(a.createdDate))[0];
+    const cutoff = latestRep?.createdDate ? parseDateSortable(latestRep.createdDate) : 0;
+    const periodCount = cutoff > 0 ? pNotes.filter(n => parseDateSortable(n.date) > cutoff).length : pNotes.length;
+    return periodCount >= (p.progressReportIntervalSessions || 10);
+  };
   const isSelectedPatientDueForProgressReport = selectedPatient
-    ? progressNotes.filter(n => n.patientId === selectedPatient.id).length >= (selectedPatient.progressReportIntervalSessions || 10)
+    ? isPatientDueForProgress(selectedPatient)
     : false;
-  const dueProgressUsersCount = patients.filter(
-    p => progressNotes.filter(n => n.patientId === p.id).length >= (p.progressReportIntervalSessions || 10)
-  ).length;
+  const dueProgressUsersCount = patients.filter(isPatientDueForProgress).length;
 
   const handleSaveClinicianProfile = (e: React.FormEvent) => {
     e.preventDefault();
@@ -774,6 +782,7 @@ export const ClinicalPortalView: React.FC<ClinicalPortalViewProps> = ({
           anamnesisData={anamnesisData}
           evaluationsData={evaluationsData}
           progressNotes={progressNotes}
+          comprehensiveReports={comprehensiveReports}
           progressReports={progressReports}
           onSaveProgressReport={(rep) => onSaveProgressReport?.(rep)}
           onDeleteProgressReport={(id) => onDeleteProgressReport?.(id)}

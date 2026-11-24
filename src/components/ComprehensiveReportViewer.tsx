@@ -8,6 +8,7 @@ import {
   FamilyObservationRelationSection
 } from '../types';
 import { downloadReportAsWord } from '../utils/documentExport';
+import { downloadComprehensiveReportAsDocx } from '../utils/docxExportHelper';
 import { calculatePatientAge, formatDateDMY } from '../utils/ageHelper';
 import { clinicalStorage } from '../utils/clinicalStorage';
 import { generateFamilyObservationRelation } from '../utils/familyObservationRelationHelper';
@@ -99,6 +100,7 @@ export const ComprehensiveReportViewer: React.FC<ComprehensiveReportViewerProps>
   const [showWeeklyPracticeModal, setShowWeeklyPracticeModal] = useState(false);
   const [showWhatsAppModal, setShowWhatsAppModal] = useState(false);
   const [copiedWhatsApp, setCopiedWhatsApp] = useState(false);
+  const [exportingDocx, setExportingDocx] = useState(false);
   const [includeContactDetails, setIncludeContactDetails] = useState(false);
   const [whatsappPhone, setWhatsappPhone] = useState(
     report.anamnesis?.caregiverPhone || ''
@@ -262,6 +264,28 @@ export const ComprehensiveReportViewer: React.FC<ComprehensiveReportViewerProps>
         : report.evaluations
     };
     downloadReportAsWord(reportToExport, includeContactDetails, spmEval, hineHistory);
+  };
+
+  const handleDownloadWordDocx = async () => {
+    setExportingDocx(true);
+    try {
+      const reportToExport: ComprehensiveReport = {
+        ...report,
+        familyObservationRelation: familyRelationDraft,
+        evaluations: report.evaluations
+          ? { ...report.evaluations, familyObservationRelation: familyRelationDraft }
+          : report.evaluations
+      };
+      await downloadComprehensiveReportAsDocx(
+        reportToExport,
+        includeContactDetails,
+        spmEval,
+        hineHistory,
+        familyRelationDraft
+      );
+    } finally {
+      setExportingDocx(false);
+    }
   };
 
   const handleCopyWhatsApp = () => {
@@ -448,14 +472,25 @@ export const ComprehensiveReportViewer: React.FC<ComprehensiveReportViewerProps>
             <span>Descargar en PDF / Imprimir</span>
           </button>
 
-          {/* Descargar Word (.doc) */}
+          {/* Descargar en Word (.docx) */}
           <button
-            onClick={handleDownloadWord}
-            className="flex items-center gap-1.5 px-3.5 py-2.5 bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs sm:text-sm font-semibold rounded-xl transition-colors cursor-pointer border border-blue-200"
-            title="Descargar en Microsoft Word editable"
+            onClick={handleDownloadWordDocx}
+            disabled={exportingDocx}
+            className="flex items-center gap-1.5 px-4 py-2.5 bg-blue-700 hover:bg-blue-600 text-white text-xs sm:text-sm font-bold rounded-xl shadow-xs transition-colors cursor-pointer disabled:opacity-60"
+            title="Descargar informe completo editable en Microsoft Word (.docx)"
           >
             <Download className="w-4 h-4" />
-            <span className="hidden sm:inline">Word</span>
+            <span>{exportingDocx ? 'Generando .docx...' : 'Descargar en Word (.docx)'}</span>
+          </button>
+
+          {/* Descargar Word (.doc legacy) */}
+          <button
+            onClick={handleDownloadWord}
+            className="flex items-center gap-1.5 px-3 py-2.5 bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-semibold rounded-xl transition-colors cursor-pointer border border-blue-200"
+            title="Descargar versión clásica (.doc)"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">.doc</span>
           </button>
         </div>
       </div>
@@ -1303,6 +1338,15 @@ export const ComprehensiveReportViewer: React.FC<ComprehensiveReportViewerProps>
             >
               <Printer className="w-4 h-4" />
               <span>Descargar PDF</span>
+            </button>
+
+            <button
+              onClick={handleDownloadWordDocx}
+              disabled={exportingDocx}
+              className="flex items-center gap-1.5 px-4 py-2.5 bg-blue-700 hover:bg-blue-600 text-white text-xs sm:text-sm font-bold rounded-xl shadow-xs transition-colors cursor-pointer disabled:opacity-60"
+            >
+              <Download className="w-4 h-4" />
+              <span>{exportingDocx ? 'Generando .docx...' : 'Descargar en Word (.docx)'}</span>
             </button>
           </div>
         </div>

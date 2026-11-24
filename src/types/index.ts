@@ -1333,10 +1333,46 @@ export interface ProgressChartSeries {
   parentExplanation: string;
 }
 
+export type GoalAchievementStatus =
+  | 'Logrado'
+  | 'En progreso'
+  | 'Sin cambios'
+  | 'Retroceso'
+  | 'Sin datos suficientes';
+
+export interface ProgressGoalAnalysis {
+  id: string;
+  goalText: string;
+  source: 'Informe Inicial' | 'Evaluación Corto Plazo' | 'Evaluación Largo Plazo' | 'Sesiones';
+  status: GoalAchievementStatus;
+  evidenceFromNotes: string;
+  sessionDatesMatched: string[];
+  whatRemains: string;
+}
+
+export interface SessionPatternInsights {
+  sustainedProgress: string[];
+  stagnations: string[];
+  regressions: string[];
+  unworkedAreas: string[];
+}
+
+export interface AreaComparisonStatus {
+  domainKey: 'craneal' | 'cervical' | 'psicomotriz' | 'hine' | 'spm';
+  domainLabel: string;
+  comparable: boolean;
+  initialDate?: string;
+  currentDate?: string;
+  detail: string;
+}
+
 export interface ProgressReportNarrative {
+  resumenGeneral?: string;
   logros: string;
   aspectosPorTrabajar: string;
   objetivosProximoPeriodo: string;
+  ajustesAlPlan?: string;
+  recomendacionesHogar?: string;
   observacionesAdicionales?: string;
 }
 
@@ -1348,13 +1384,22 @@ export interface ProgressReportRecord {
   patientRut: string;
   patientBirthDate?: string;
   medicalRecordNumber?: string;
+  diagnosis?: string;
   createdDate: string; // YYYY-MM-DD
+  periodStartDate?: string; // Fecha evaluación inicial o último informe de progreso
+  periodEndDate?: string; // Fecha corte actual
   previousReportId?: string;
   previousReportDate?: string;
+  initialEvaluationDate?: string;
+  initialInterventionPlan?: string;
   sessionsCompleted: number;
+  totalSessionsAllTime?: number;
   scheduledTargetSessions?: number;
   attendancePercent: number;
   configuredIntervalSessions: number;
+  goalAnalyses?: ProgressGoalAnalysis[];
+  sessionPatterns?: SessionPatternInsights;
+  areaComparisonStatuses?: AreaComparisonStatus[];
   tables: ProgressMetricRow[];
   charts: ProgressChartSeries[]; // Máximo 4 gráficos
   narrative: ProgressReportNarrative;
