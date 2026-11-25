@@ -9,7 +9,9 @@ import {
   WorkshopPaymentStatus,
   WorkshopPaymentMethod,
   AttendanceStatus,
-  PsychomotorEvaluationAreaScore
+  PsychomotorEvaluationAreaScore,
+  PsychomotorBriefAnamnesis,
+  PsychomotorFamilyReport
 } from '../types';
 import { 
   psychomotorWorkshopService, 
@@ -17,7 +19,12 @@ import {
   INSTRUCTION_FOLLOWING_AUTOMATIC_GOAL 
 } from '../services/psychomotorWorkshopService';
 import { calculatePatientAge, formatDateDMY } from '../utils/ageHelper';
-import { openPrintableParticipantReport } from '../utils/psychomotorReportHelper';
+import {
+  openPrintableParticipantReport,
+  shouldAddInstructionGoalFromAnamnesis
+} from '../utils/psychomotorReportHelper';
+import { WorkshopBriefAnamnesisForm } from './WorkshopBriefAnamnesisForm';
+import { WorkshopFamilyReportModal } from './WorkshopFamilyReportModal';
 import { 
   Users, 
   Plus, 
@@ -45,27 +52,36 @@ import {
   Check,
   Archive,
   BarChart3,
-  Send
+  Send,
+  ClipboardList
 } from 'lucide-react';
 
 interface PsychomotorWorkshopsViewProps {
   currentUserId: string;
   clinicianName?: string;
+  clinicianSpecialty?: string;
+  clinicianRegistry?: string;
   existingPatients: User[];
   groups: PsychomotorWorkshopGroup[];
   participants: PsychomotorParticipant[];
   evaluations: PsychomotorParticipantEvaluation[];
   sessions: PsychomotorWorkshopSession[];
+  briefAnamnesisList?: PsychomotorBriefAnamnesis[];
+  familyReports?: PsychomotorFamilyReport[];
 }
 
 export const PsychomotorWorkshopsView: React.FC<PsychomotorWorkshopsViewProps> = ({
   currentUserId,
   clinicianName = 'Klgo. Aldo Olivares Araya',
+  clinicianSpecialty,
+  clinicianRegistry,
   existingPatients,
   groups,
   participants,
   evaluations,
-  sessions
+  sessions,
+  briefAnamnesisList = [],
+  familyReports = []
 }) => {
   // Sub-sección activa: 'grupos' | 'participantes' | 'evaluaciones' | 'sesiones' | 'pagos'
   const [activeSection, setActiveSection] = useState<'grupos' | 'participantes' | 'evaluaciones' | 'sesiones' | 'pagos'>('grupos');
@@ -84,6 +100,14 @@ export const PsychomotorWorkshopsView: React.FC<PsychomotorWorkshopsViewProps> =
     setStatusNotice({ type, message });
     setTimeout(() => setStatusNotice(null), 5000);
   };
+
+  // Confirmación in-app para eliminaciones (evita window.confirm bloqueado en iframes)
+  const [deleteConfirmTarget, setDeleteConfirmTarget] = useState<{
+    kind: 'participant' | 'group';
+    id: string;
+    name: string;
+  } | null>(null);
+  const [isDeletingTarget, setIsDeletingTarget] = useState(false);
 
   // --------------------------------------------------------------------------
   // MODALES
@@ -119,6 +143,7 @@ export const PsychomotorWorkshopsView: React.FC<PsychomotorWorkshopsViewProps> =
   const [partCaregiverName, setPartCaregiverName] = useState('');
   const [partCaregiverPhone, setPartCaregiverPhone] = useState('');
   const [partCaregiverEmail, setPartCaregiverEmail] = useState('');
+  const [partCaregiverAddress, setPartCaregiverAddress] = useState('');
   const [partConsentGranted, setPartConsentGranted] = useState(false);
   const [partConsentBy, setPartConsentBy] = useState('');
   const [partConsentDate, setPartConsentDate] = useState(() => new Date().toISOString().slice(0, 10));
@@ -128,8 +153,9 @@ export const PsychomotorWorkshopsView: React.FC<PsychomotorWorkshopsViewProps> =
   const [partPaymentMethod, setPartPaymentMethod] = useState<WorkshopPaymentMethod>('Particular');
   const [partPaymentDate, setPartPaymentDate] = useState('');
 
-  // Modal Evaluación (Inicial / Final)
+  // Modal Evaluación (Inicial con Paso 1 Anamnesis Breve + Paso 2 Escala / Final)
   const [showEvalModal, setShowEvalModal] = useState(false);
+  const [evalModalStep, setEvalModalStep] = useState<'anamnesis' | 'scale'>('anamnesis');
   const [evalParticipantId, setEvalParticipantId] = useState('');
   const [evalType, setEvalType] = useState<'inicial' | 'final'>('inicial');
   const [evalDate, setEvalDate] = useState(() => new Date().toISOString().slice(0, 10));
@@ -152,6 +178,9 @@ export const PsychomotorWorkshopsView: React.FC<PsychomotorWorkshopsViewProps> =
     seguimientoDeInstrucciones: ''
   });
   const [evalGeneralObs, setEvalGeneralObs] = useState('');
+
+  // Modal Informe Breve para Familias (1 página)
+  const [familyReportParticipantId, setFamilyReportParticipantId] = useState<string | null>(null);
 
   // Modal Nueva Sesión
   const [showSessionModal, setShowSessionModal] = useState(false);
@@ -255,14 +284,8 @@ export const PsychomotorWorkshopsView: React.FC<PsychomotorWorkshopsViewProps> =
     }
   };
 
-  const handleDeleteGroup = async (groupId: string, groupTitle: string) => {
-    if (!window.confirm(`¿Estás seguro de eliminar el grupo "${groupTitle}"? Se conservarán los pacientes vinculados.`)) return;
-    try {
-      await psychomotorWorkshopService.deleteGroup(currentUserId, groupId);
-      notify(`Grupo "${groupTitle}" eliminado.`);
-    } catch (err: any) {
-      notify(`Error al eliminar grupo: ${err.message}`, 'error');
-    }
+  const handleDeleteGroup = (groupId: string, groupTitle: string) => {
+    setDeleteConfirmTarget({ kind: 'group', id: groupId, name: groupTitle });
   };
 
   // --------------------------------------------------------------------------
@@ -278,6 +301,7 @@ export const PsychomotorWorkshopsView: React.FC<PsychomotorWorkshopsViewProps> =
     setPartCaregiverName('');
     setPartCaregiverPhone('+56 9 ');
     setPartCaregiverEmail('');
+    setPartCaregiverAddress('');
     setPartConsentGranted(false);
     setPartConsentBy('');
     setPartConsentDate(new Date().toISOString().slice(0, 10));
@@ -301,6 +325,11 @@ export const PsychomotorWorkshopsView: React.FC<PsychomotorWorkshopsViewProps> =
       setPartCaregiverName(pat.emergencyContact?.name || '');
       setPartCaregiverPhone(pat.emergencyContact?.phone || '');
       setPartCaregiverEmail(pat.email || '');
+      if (pat.consultationAddress?.street) {
+        setPartCaregiverAddress(
+          `${pat.consultationAddress.street} ${pat.consultationAddress.number || ''}, ${pat.consultationAddress.commune || ''}`.trim()
+        );
+      }
     }
   };
 
@@ -327,6 +356,7 @@ export const PsychomotorWorkshopsView: React.FC<PsychomotorWorkshopsViewProps> =
       caregiverName: partCaregiverName.trim(),
       caregiverPhone: partCaregiverPhone.trim(),
       caregiverEmail: partCaregiverEmail.trim() || undefined,
+      caregiverAddress: partCaregiverAddress.trim() || undefined,
       enrollmentDate: editingParticipant ? editingParticipant.enrollmentDate : new Date().toISOString().slice(0, 10),
       consent: {
         granted: true,
@@ -351,23 +381,47 @@ export const PsychomotorWorkshopsView: React.FC<PsychomotorWorkshopsViewProps> =
     }
   };
 
-  const handleDeleteParticipant = async (participantId: string, partName: string) => {
-    if (!window.confirm(`¿Deseas eliminar a "${partName}" de este taller?`)) return;
+  const handleDeleteParticipant = (participantId: string, partName: string) => {
+    setDeleteConfirmTarget({ kind: 'participant', id: participantId, name: partName });
+  };
+
+  const handleConfirmDeleteTarget = async () => {
+    if (!deleteConfirmTarget || isDeletingTarget) return;
+    setIsDeletingTarget(true);
     try {
-      await psychomotorWorkshopService.deleteParticipant(currentUserId, participantId);
-      notify(`Participante "${partName}" eliminado del taller.`);
+      if (deleteConfirmTarget.kind === 'participant') {
+        await psychomotorWorkshopService.deleteParticipant(currentUserId, deleteConfirmTarget.id);
+        notify(`Participante "${deleteConfirmTarget.name}" eliminado del taller.`);
+      } else {
+        await psychomotorWorkshopService.deleteGroup(currentUserId, deleteConfirmTarget.id);
+        notify(`Grupo "${deleteConfirmTarget.name}" eliminado.`);
+      }
+      setDeleteConfirmTarget(null);
     } catch (err: any) {
-      notify(`Error al eliminar: ${err.message}`, 'error');
+      notify(`Error al eliminar: ${err?.message || 'No se pudo completar la operación.'}`, 'error');
+    } finally {
+      setIsDeletingTarget(false);
     }
   };
 
   // --------------------------------------------------------------------------
   // MANEJADORES DE EVALUACIONES
   // --------------------------------------------------------------------------
-  const handleOpenEvaluation = (participant: PsychomotorParticipant, type: 'inicial' | 'final') => {
+  const handleOpenEvaluation = (
+    participant: PsychomotorParticipant,
+    type: 'inicial' | 'final',
+    initialStep?: 'anamnesis' | 'scale'
+  ) => {
     setEvalParticipantId(participant.id);
     setEvalType(type);
     setEvalDate(new Date().toISOString().slice(0, 10));
+
+    const existingAnam = briefAnamnesisList.find(a => a.participantId === participant.id);
+    if (type === 'inicial') {
+      setEvalModalStep(initialStep || (existingAnam ? 'scale' : 'anamnesis'));
+    } else {
+      setEvalModalStep('scale');
+    }
 
     // Si ya existe una evaluación de este tipo, cargar sus valores
     const existing = evaluations.find(e => e.participantId === participant.id && e.type === type);
@@ -406,12 +460,24 @@ export const PsychomotorWorkshopsView: React.FC<PsychomotorWorkshopsViewProps> =
     setShowEvalModal(true);
   };
 
+  const handleOpenFamilyReport = (participant: PsychomotorParticipant) => {
+    const initEval = evaluations.find(e => e.participantId === participant.id && e.type === 'inicial');
+    if (!initEval) {
+      notify('Primero registra la evaluación inicial de 7 áreas para generar el informe para familias.', 'info');
+      handleOpenEvaluation(participant, 'inicial');
+      return;
+    }
+    setFamilyReportParticipantId(participant.id);
+  };
+
   const handleSaveEvaluation = async (e: React.FormEvent) => {
     e.preventDefault();
     const part = participants.find(p => p.id === evalParticipantId);
     if (!part) return;
 
     const ageInfo = calculatePatientAge(part.birthDate);
+    const partAnamnesis = briefAnamnesisList.find(a => a.participantId === part.id);
+    const anamnesisTriggersGoal = shouldAddInstructionGoalFromAnamnesis(partAnamnesis);
 
     const scoresMap: Record<PsychomotorAreaKey, PsychomotorEvaluationAreaScore> = {} as any;
     PSYCHOMOTOR_AREAS.forEach(area => {
@@ -424,7 +490,7 @@ export const PsychomotorWorkshopsView: React.FC<PsychomotorWorkshopsViewProps> =
     });
 
     const instructionScore = evalScores.seguimientoDeInstrucciones;
-    const hasLimitation = instructionScore <= 2;
+    const hasLimitation = instructionScore <= 2 || anamnesisTriggersGoal;
     const recommendedGoals: string[] = [];
     if (hasLimitation) {
       recommendedGoals.push(INSTRUCTION_FOLLOWING_AUTOMATIC_GOAL);
@@ -448,7 +514,9 @@ export const PsychomotorWorkshopsView: React.FC<PsychomotorWorkshopsViewProps> =
     };
 
     try {
-      await psychomotorWorkshopService.saveEvaluation(currentUserId, payload);
+      await psychomotorWorkshopService.saveEvaluation(currentUserId, payload, {
+        hasAnamnesisInstructionNo: anamnesisTriggersGoal
+      });
       setShowEvalModal(false);
       notify(`Evaluación ${evalType.toUpperCase()} de "${part.firstName}" guardada.${hasLimitation ? ' Se agregó automáticamente el objetivo de seguimiento de instrucciones.' : ''}`);
       
@@ -971,9 +1039,21 @@ export const PsychomotorWorkshopsView: React.FC<PsychomotorWorkshopsViewProps> =
                         </td>
 
                         <td className="py-3 px-4">
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
                             <button
-                              onClick={() => handleOpenEvaluation(part, 'inicial')}
+                              onClick={() => handleOpenEvaluation(part, 'inicial', 'anamnesis')}
+                              className={`px-2 py-1 rounded-md text-[10px] font-bold border transition-colors cursor-pointer ${
+                                briefAnamnesisList.some(a => a.participantId === part.id)
+                                  ? 'bg-teal-50 border-teal-300 text-teal-800 hover:bg-teal-100'
+                                  : 'bg-slate-100 border-slate-300 text-slate-600 hover:bg-slate-200'
+                              }`}
+                              title="Anamnesis Breve (5-8 min)"
+                            >
+                              {briefAnamnesisList.some(a => a.participantId === part.id) ? '✓ Anamnesis' : '+ Anamnesis'}
+                            </button>
+
+                            <button
+                              onClick={() => handleOpenEvaluation(part, 'inicial', 'scale')}
                               className={`px-2 py-1 rounded-md text-[10px] font-bold border transition-colors cursor-pointer ${
                                 initEval 
                                   ? 'bg-emerald-50 border-emerald-300 text-emerald-800 hover:bg-emerald-100'
@@ -1011,12 +1091,21 @@ export const PsychomotorWorkshopsView: React.FC<PsychomotorWorkshopsViewProps> =
                         <td className="py-3 px-4 text-right">
                           <div className="flex items-center justify-end gap-1.5">
                             <button
+                              onClick={() => handleOpenFamilyReport(part)}
+                              className="px-2 py-1.5 text-cyan-800 hover:text-white bg-cyan-50 hover:bg-cyan-700 border border-cyan-200 rounded-lg transition-colors cursor-pointer text-[10px] font-bold flex items-center gap-1"
+                              title="Generar informe breve de 1 página para familia (PDF, Word y WhatsApp)"
+                            >
+                              <FileText className="w-3.5 h-3.5" />
+                              <span>Informe Familia</span>
+                            </button>
+
+                            <button
                               onClick={() => {
                                 if (!activeGroup) return;
                                 openPrintableParticipantReport(part, activeGroup, initEval, finEval, groupSessions);
                               }}
                               className="p-1.5 text-slate-600 hover:text-blue-700 bg-slate-100 hover:bg-blue-50 rounded-lg transition-colors cursor-pointer"
-                              title="Generar informe breve en PDF para apoderados"
+                              title="Imprimir comparativa Inicial vs Final"
                             >
                               <Printer className="w-3.5 h-3.5" />
                             </button>
@@ -1032,6 +1121,7 @@ export const PsychomotorWorkshopsView: React.FC<PsychomotorWorkshopsViewProps> =
                                 setPartCaregiverName(part.caregiverName);
                                 setPartCaregiverPhone(part.caregiverPhone);
                                 setPartCaregiverEmail(part.caregiverEmail || '');
+                                setPartCaregiverAddress(part.caregiverAddress || '');
                                 setPartConsentGranted(part.consent?.granted || false);
                                 setPartConsentBy(part.consent?.grantedBy || '');
                                 setPartConsentDate(part.consent?.consentDate || new Date().toISOString().slice(0, 10));
@@ -1112,18 +1202,39 @@ export const PsychomotorWorkshopsView: React.FC<PsychomotorWorkshopsViewProps> =
               {groupParticipants.map(part => {
                 const init = evaluations.find(e => e.participantId === part.id && e.type === 'inicial');
                 const fin = evaluations.find(e => e.participantId === part.id && e.type === 'final');
+                const partAnam = briefAnamnesisList.find(a => a.participantId === part.id);
+                const partFamilyReports = familyReports.filter(r => r.participantId === part.id);
+                const autoGoalActive =
+                  shouldAddInstructionGoalFromAnamnesis(partAnam) ||
+                  Boolean(init && init.scores?.seguimientoDeInstrucciones?.score <= 2);
 
                 return (
                   <div key={part.id} className="border border-slate-200 rounded-xl p-4 bg-slate-50/50 hover:bg-white transition-all space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2">
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="font-black text-slate-900 text-sm">{part.firstName} {part.lastName}</span>
                         <span className="text-xs text-slate-500">({calculatePatientAge(part.birthDate).ageText})</span>
+                        {partFamilyReports.length > 0 && (
+                          <span className="text-[10px] font-bold bg-cyan-50 text-cyan-800 border border-cyan-200 px-2 py-0.5 rounded-md">
+                            {partFamilyReports.length} informe(s) familia
+                          </span>
+                        )}
                       </div>
 
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <button
-                          onClick={() => handleOpenEvaluation(part, 'inicial')}
+                          onClick={() => handleOpenEvaluation(part, 'inicial', 'anamnesis')}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+                            partAnam
+                              ? 'bg-teal-50 border-teal-300 text-teal-800'
+                              : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
+                          }`}
+                        >
+                          {partAnam ? `✓ Anamnesis (${formatDateDMY(partAnam.evaluationDate)})` : '+ Anamnesis Breve'}
+                        </button>
+
+                        <button
+                          onClick={() => handleOpenEvaluation(part, 'inicial', 'scale')}
                           className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
                             init 
                               ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
@@ -1145,6 +1256,14 @@ export const PsychomotorWorkshopsView: React.FC<PsychomotorWorkshopsViewProps> =
                         </button>
 
                         <button
+                          onClick={() => handleOpenFamilyReport(part)}
+                          className="px-3 py-1.5 rounded-xl bg-cyan-700 hover:bg-cyan-600 text-white text-xs font-bold transition-colors flex items-center gap-1 cursor-pointer"
+                        >
+                          <FileText className="w-3.5 h-3.5" />
+                          <span>Generar informe para familia</span>
+                        </button>
+
+                        <button
                           onClick={() => {
                             if (!activeGroup) return;
                             openPrintableParticipantReport(part, activeGroup, init, fin, groupSessions);
@@ -1152,7 +1271,7 @@ export const PsychomotorWorkshopsView: React.FC<PsychomotorWorkshopsViewProps> =
                           className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold transition-colors flex items-center gap-1 cursor-pointer"
                         >
                           <Printer className="w-3.5 h-3.5" />
-                          <span>Descargar Informe PDF</span>
+                          <span>Comparativa PDF</span>
                         </button>
                       </div>
                     </div>
@@ -1197,7 +1316,7 @@ export const PsychomotorWorkshopsView: React.FC<PsychomotorWorkshopsViewProps> =
                     </div>
 
                     {/* ALERTA OBJETIVO AUTOMÁTICO SEGUIMIENTO DE INSTRUCCIONES */}
-                    {init && init.scores?.seguimientoDeInstrucciones?.score <= 2 && (
+                    {autoGoalActive && (
                       <div className="bg-amber-50 border border-amber-200 rounded-xl p-2.5 text-xs text-amber-900 flex items-center gap-2">
                         <Sparkles className="w-4 h-4 text-amber-600 shrink-0" />
                         <span>
@@ -1688,6 +1807,29 @@ export const PsychomotorWorkshopsView: React.FC<PsychomotorWorkshopsViewProps> =
                 </div>
               </div>
 
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">Correo electrónico</label>
+                  <input
+                    type="email"
+                    placeholder="correo@ejemplo.cl"
+                    value={partCaregiverEmail}
+                    onChange={e => setPartCaregiverEmail(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">Dirección</label>
+                  <input
+                    type="text"
+                    placeholder="Calle, número, comuna"
+                    value={partCaregiverAddress}
+                    onChange={e => setPartCaregiverAddress(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs"
+                  />
+                </div>
+              </div>
+
               {/* CONSENTIMIENTO DEL APODERADO (EXIGENCIA BLOQUEANTE) */}
               <div className="p-3.5 bg-emerald-50/70 border border-emerald-300 rounded-xl space-y-2.5">
                 <div className="flex items-center gap-2">
@@ -1791,137 +1933,207 @@ export const PsychomotorWorkshopsView: React.FC<PsychomotorWorkshopsViewProps> =
       )}
 
       {/* ===================================================================== */}
-      {/* MODAL: EVALUACIÓN PSICOMOTRIZ (INICIAL / FINAL)                      */}
+      {/* MODAL: EVALUACIÓN PSICOMOTRIZ (ANAMNESIS BREVE + ESCALA 1-4)          */}
       {/* ===================================================================== */}
-      {showEvalModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-2xl w-full p-6 shadow-2xl border border-slate-200 space-y-4 animate-in zoom-in-95 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <div>
-                <h3 className="text-base font-black text-slate-900">
-                  Evaluación {evalType.toUpperCase()} de Psicomotricidad
-                </h3>
-                <p className="text-xs text-slate-500">
-                  Puntuación simple de 1 a 4 por área para comparar evolución de ingreso y cierre
-                </p>
-              </div>
-              <button onClick={() => setShowEvalModal(false)} className="text-slate-400 hover:text-slate-600 cursor-pointer">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
+      {showEvalModal && (() => {
+        const evalPart = participants.find(p => p.id === evalParticipantId);
+        const evalGroup = groups.find(g => g.id === evalPart?.groupId) || activeGroup;
+        const evalAnamnesis = evalPart ? briefAnamnesisList.find(a => a.participantId === evalPart.id) : undefined;
+        const linkedPat = evalPart?.patientId ? existingPatients.find(p => p.id === evalPart.patientId) : undefined;
+        const anamnesisTriggersGoal = shouldAddInstructionGoalFromAnamnesis(evalAnamnesis);
 
-            <form onSubmit={handleSaveEvaluation} className="space-y-4 text-xs">
-              <div className="flex items-center justify-between bg-slate-50 p-3 rounded-xl border border-slate-200">
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="bg-white rounded-3xl max-w-3xl w-full p-6 shadow-2xl border border-slate-200 space-y-4 animate-in zoom-in-95 max-h-[92vh] overflow-y-auto">
+              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
                 <div>
-                  <span className="font-bold text-slate-700 block">Fecha de Evaluación:</span>
-                  <input
-                    type="date"
-                    required
-                    value={evalDate}
-                    onChange={e => setEvalDate(e.target.value)}
-                    className="px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs mt-1"
-                  />
-                </div>
-                <div className="text-right">
-                  <span className="text-[11px] text-slate-500">Evaluador:</span>
-                  <span className="font-bold text-slate-800 block">{clinicianName}</span>
-                </div>
-              </div>
-
-              {/* 7 ÁREAS EVALUADAS */}
-              <div className="space-y-3">
-                {PSYCHOMOTOR_AREAS.map(area => {
-                  const currentScore = evalScores[area.key] || 3;
-
-                  return (
-                    <div key={area.key} className="p-3 bg-white border border-slate-200 rounded-xl space-y-2">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <strong className="text-slate-900 font-bold block">{area.label}</strong>
-                          <span className="text-[11px] text-slate-500">{area.description}</span>
-                        </div>
-
-                        {/* SELECTOR TIPO RADIO BOTONES (1 A 4) */}
-                        <div className="flex items-center gap-1.5">
-                          {[1, 2, 3, 4].map(val => (
-                            <button
-                              key={val}
-                              type="button"
-                              onClick={() => setEvalScores(prev => ({ ...prev, [area.key]: val }))}
-                              className={`w-8 h-8 rounded-lg font-bold text-xs transition-all cursor-pointer ${
-                                currentScore === val 
-                                  ? val === 4 ? 'bg-emerald-600 text-white ring-2 ring-emerald-400'
-                                  : val === 3 ? 'bg-blue-600 text-white ring-2 ring-blue-400'
-                                  : val === 2 ? 'bg-amber-500 text-white ring-2 ring-amber-300'
-                                  : 'bg-rose-600 text-white ring-2 ring-rose-400'
-                                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                              }`}
-                            >
-                              {val}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      <input
-                        type="text"
-                        placeholder="Observación específica de esta área (opcional)"
-                        value={evalAreaNotes[area.key] || ''}
-                        onChange={e => {
-                          const val = e.target.value;
-                          setEvalAreaNotes(prev => ({ ...prev, [area.key]: val }));
-                        }}
-                        className="w-full px-2.5 py-1 bg-slate-50 border border-slate-200 rounded-lg text-xs"
-                      />
-                    </div>
-                  );
-                })}
-              </div>
-
-              {/* AVISO AUTOMÁTICO SEGUIMIENTO DE INSTRUCCIONES */}
-              {evalScores.seguimientoDeInstrucciones <= 2 && (
-                <div className="p-3 bg-amber-50 border border-amber-300 rounded-xl text-xs text-amber-900 space-y-1">
-                  <div className="flex items-center gap-1.5 font-bold">
-                    <Sparkles className="w-4 h-4 text-amber-600" />
-                    <span>Regla Automática Activada:</span>
-                  </div>
-                  <p className="text-[11px] leading-relaxed">
-                    Al obtener puntaje ≤ 2 en seguimiento de instrucciones, se agregará automáticamente el objetivo:
-                    <strong> "{INSTRUCTION_FOLLOWING_AUTOMATIC_GOAL}"</strong>.
+                  <h3 className="text-base font-black text-slate-900">
+                    Evaluación {evalType.toUpperCase()} de Psicomotricidad
+                    {evalPart ? ` · ${evalPart.firstName} ${evalPart.lastName}` : ''}
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    {evalType === 'inicial'
+                      ? 'Completa primero la Anamnesis Breve (5–8 min) con el apoderado y luego la escala simple de 1 a 4 por área'
+                      : 'Puntuación simple de 1 a 4 por área para comparar evolución de ingreso y cierre'}
                   </p>
+                </div>
+                <button onClick={() => setShowEvalModal(false)} className="text-slate-400 hover:text-slate-600 cursor-pointer">
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {/* Pestañas Paso 1 / Paso 2 para Evaluación Inicial */}
+              {evalType === 'inicial' && (
+                <div className="flex flex-wrap items-center gap-2 bg-slate-100 p-1.5 rounded-xl">
+                  <button
+                    type="button"
+                    onClick={() => setEvalModalStep('anamnesis')}
+                    className={`flex-1 px-3 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                      evalModalStep === 'anamnesis'
+                        ? 'bg-white text-emerald-800 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <ClipboardList className="w-3.5 h-3.5" />
+                    <span>1. Anamnesis Breve (5–8 min) {evalAnamnesis ? '✓' : ''}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setEvalModalStep('scale')}
+                    className={`flex-1 px-3 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                      evalModalStep === 'scale'
+                        ? 'bg-white text-emerald-800 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Activity className="w-3.5 h-3.5" />
+                    <span>2. Escala Inicial 7 Áreas (1 a 4)</span>
+                  </button>
                 </div>
               )}
 
-              <div>
-                <label className="font-bold text-slate-700 block mb-1">Observaciones Generales del Profesional</label>
-                <textarea
-                  rows={3}
-                  placeholder="Detalla fortalezas motrices observadas, iniciativa lúdica y vínculo con pares..."
-                  value={evalGeneralObs}
-                  onChange={e => setEvalGeneralObs(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs"
+              {evalType === 'inicial' && evalModalStep === 'anamnesis' && evalPart && evalGroup ? (
+                <WorkshopBriefAnamnesisForm
+                  currentUserId={currentUserId}
+                  participant={evalPart}
+                  group={evalGroup}
+                  linkedPatient={linkedPat}
+                  existingAnamnesis={evalAnamnesis}
+                  clinicianName={clinicianName}
+                  onCancel={() => setShowEvalModal(false)}
+                  onSaved={(saved, advance) => {
+                    notify(
+                      `Anamnesis breve de "${evalPart.firstName}" guardada en Firebase.${
+                        saved.autoFollowInstructionsGoalAdded
+                          ? ' Se activó el objetivo automático de seguimiento de instrucciones.'
+                          : ''
+                      }`
+                    );
+                    if (advance) {
+                      setEvalModalStep('scale');
+                    } else {
+                      setShowEvalModal(false);
+                    }
+                  }}
                 />
-              </div>
+              ) : (
+                <form onSubmit={handleSaveEvaluation} className="space-y-4 text-xs">
+                  <div className="flex items-center justify-between bg-slate-50 p-3 rounded-xl border border-slate-200">
+                    <div>
+                      <span className="font-bold text-slate-700 block">Fecha de Evaluación:</span>
+                      <input
+                        type="date"
+                        required
+                        value={evalDate}
+                        onChange={e => setEvalDate(e.target.value)}
+                        className="px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs mt-1"
+                      />
+                    </div>
+                    <div className="text-right">
+                      <span className="text-[11px] text-slate-500">Evaluador:</span>
+                      <span className="font-bold text-slate-800 block">{clinicianName}</span>
+                    </div>
+                  </div>
 
-              <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowEvalModal(false)}
-                  className="px-4 py-2 text-slate-600 font-bold hover:text-slate-900 cursor-pointer"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl shadow-xs transition-colors cursor-pointer"
-                >
-                  Guardar Evaluación en Firebase
-                </button>
-              </div>
-            </form>
+                  {/* 7 ÁREAS EVALUADAS */}
+                  <div className="space-y-3">
+                    {PSYCHOMOTOR_AREAS.map(area => {
+                      const currentScore = evalScores[area.key] || 3;
+
+                      return (
+                        <div key={area.key} className="p-3 bg-white border border-slate-200 rounded-xl space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <strong className="text-slate-900 font-bold block">{area.label}</strong>
+                              <span className="text-[11px] text-slate-500">{area.description}</span>
+                            </div>
+
+                            {/* SELECTOR TIPO RADIO BOTONES (1 A 4) */}
+                            <div className="flex items-center gap-1.5">
+                              {[1, 2, 3, 4].map(val => (
+                                <button
+                                  key={val}
+                                  type="button"
+                                  onClick={() => setEvalScores(prev => ({ ...prev, [area.key]: val }))}
+                                  className={`w-8 h-8 rounded-lg font-bold text-xs transition-all cursor-pointer ${
+                                    currentScore === val 
+                                      ? val === 4 ? 'bg-emerald-600 text-white ring-2 ring-emerald-400'
+                                      : val === 3 ? 'bg-blue-600 text-white ring-2 ring-blue-400'
+                                      : val === 2 ? 'bg-amber-500 text-white ring-2 ring-amber-300'
+                                      : 'bg-rose-600 text-white ring-2 ring-rose-400'
+                                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                                  }`}
+                                >
+                                  {val}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          <input
+                            type="text"
+                            placeholder="Observación específica de esta área (opcional)"
+                            value={evalAreaNotes[area.key] || ''}
+                            onChange={e => {
+                              const val = e.target.value;
+                              setEvalAreaNotes(prev => ({ ...prev, [area.key]: val }));
+                            }}
+                            className="w-full px-2.5 py-1 bg-slate-50 border border-slate-200 rounded-lg text-xs"
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* AVISO AUTOMÁTICO SEGUIMIENTO DE INSTRUCCIONES */}
+                  {(evalScores.seguimientoDeInstrucciones <= 2 || anamnesisTriggersGoal) && (
+                    <div className="p-3 bg-amber-50 border border-amber-300 rounded-xl text-xs text-amber-900 space-y-1">
+                      <div className="flex items-center gap-1.5 font-bold">
+                        <Sparkles className="w-4 h-4 text-amber-600" />
+                        <span>Regla Automática Activada:</span>
+                      </div>
+                      <p className="text-[11px] leading-relaxed">
+                        {anamnesisTriggersGoal && evalScores.seguimientoDeInstrucciones > 2
+                          ? 'La Anamnesis Breve registró que aún no sigue instrucciones simples o de 2 pasos. Se agregará automáticamente el objetivo: '
+                          : 'Al obtener puntaje ≤ 2 en seguimiento de instrucciones, se agregará automáticamente el objetivo: '}
+                        <strong>"{INSTRUCTION_FOLLOWING_AUTOMATIC_GOAL}"</strong>.
+                      </p>
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1">Observaciones Generales del Profesional</label>
+                    <textarea
+                      rows={3}
+                      placeholder="Detalla fortalezas motrices observadas, iniciativa lúdica y vínculo con pares..."
+                      value={evalGeneralObs}
+                      onChange={e => setEvalGeneralObs(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs"
+                    />
+                  </div>
+
+                  <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowEvalModal(false)}
+                      className="px-4 py-2 text-slate-600 font-bold hover:text-slate-900 cursor-pointer"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="submit"
+                      className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl shadow-xs transition-colors cursor-pointer"
+                    >
+                      Guardar Evaluación en Firebase
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* ===================================================================== */}
       {/* MODAL: NUEVA SESIÓN Y ASISTENCIA                                     */}
@@ -2044,6 +2256,89 @@ export const PsychomotorWorkshopsView: React.FC<PsychomotorWorkshopsViewProps> =
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* MODAL: INFORME BREVE PARA FAMILIAS (1 PÁGINA)                        */}
+      {/* ===================================================================== */}
+      {familyReportParticipantId && (() => {
+        const repPart = participants.find(p => p.id === familyReportParticipantId);
+        const repGroup = groups.find(g => g.id === repPart?.groupId) || activeGroup;
+        const repInitEval = repPart ? evaluations.find(e => e.participantId === repPart.id && e.type === 'inicial') : undefined;
+        if (!repPart || !repGroup || !repInitEval) return null;
+        const repFinEval = evaluations.find(e => e.participantId === repPart.id && e.type === 'final');
+        const repAnam = briefAnamnesisList.find(a => a.participantId === repPart.id);
+        const savedForPart = familyReports.filter(r => r.participantId === repPart.id);
+
+        return (
+          <WorkshopFamilyReportModal
+            isOpen={true}
+            onClose={() => setFamilyReportParticipantId(null)}
+            currentUserId={currentUserId}
+            participant={repPart}
+            group={repGroup}
+            initialEval={repInitEval}
+            finalEval={repFinEval}
+            briefAnamnesis={repAnam}
+            sessions={sessions.filter(s => s.groupId === repGroup.id)}
+            savedReports={savedForPart}
+            clinicianName={clinicianName}
+            clinicianSpecialty={clinicianSpecialty}
+            clinicianRegistry={clinicianRegistry}
+            onReportSaved={() => {
+              notify(`Informe breve para familia de "${repPart.firstName}" guardado en Firebase.`);
+            }}
+          />
+        );
+      })()}
+
+      {/* ===================================================================== */}
+      {/* MODAL DE CONFIRMACIÓN DE ELIMINACIÓN (IN-APP, SIN window.confirm)     */}
+      {/* ===================================================================== */}
+      {deleteConfirmTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-md w-full p-6 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-full bg-rose-100 text-rose-700 flex items-center justify-center shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  {deleteConfirmTarget.kind === 'participant'
+                    ? 'Eliminar participante del taller'
+                    : 'Eliminar grupo de taller'}
+                </h3>
+                <p className="text-sm text-slate-600 mt-1">
+                  {deleteConfirmTarget.kind === 'participant'
+                    ? `¿Deseas eliminar a "${deleteConfirmTarget.name}" de este taller?`
+                    : `¿Estás seguro de eliminar el grupo "${deleteConfirmTarget.name}"?`}
+                </p>
+                <p className="text-xs text-slate-500 mt-2">
+                  Los datos en la ficha principal de Pacientes (si estaba vinculado) no se verán afectados.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={isDeletingTarget}
+                onClick={() => setDeleteConfirmTarget(null)}
+                className="px-4 py-2 rounded-xl border border-slate-300 text-slate-700 hover:bg-slate-100 text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={isDeletingTarget}
+                onClick={handleConfirmDeleteTarget}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
+              >
+                {isDeletingTarget ? 'Eliminando...' : 'Sí, eliminar'}
+              </button>
+            </div>
           </div>
         </div>
       )}

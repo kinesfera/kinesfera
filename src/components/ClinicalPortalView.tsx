@@ -12,6 +12,8 @@ import {
   PsychomotorParticipant, 
   PsychomotorParticipantEvaluation, 
   PsychomotorWorkshopSession,
+  PsychomotorBriefAnamnesis,
+  PsychomotorFamilyReport,
   ProgressReportRecord,
   AdaptiveWeeklyPlanRecord
 } from '../types';
@@ -69,6 +71,8 @@ interface ClinicalPortalViewProps {
   workshopParticipants?: PsychomotorParticipant[];
   workshopEvaluations?: PsychomotorParticipantEvaluation[];
   workshopSessions?: PsychomotorWorkshopSession[];
+  workshopAnamnesis?: PsychomotorBriefAnamnesis[];
+  workshopFamilyReports?: PsychomotorFamilyReport[];
   progressReports?: ProgressReportRecord[];
   adaptiveWeeklyPlans?: AdaptiveWeeklyPlanRecord[];
   onAssignExercise: (patientId: string, exerciseId: 'squats' | 'kneeTouch' | 'armsUp') => void;
@@ -101,6 +105,8 @@ export const ClinicalPortalView: React.FC<ClinicalPortalViewProps> = ({
   workshopParticipants = [],
   workshopEvaluations = [],
   workshopSessions = [],
+  workshopAnamnesis = [],
+  workshopFamilyReports = [],
   progressReports = [],
   adaptiveWeeklyPlans = [],
   onAssignExercise,
@@ -695,11 +701,15 @@ export const ClinicalPortalView: React.FC<ClinicalPortalViewProps> = ({
         <PsychomotorWorkshopsView
           currentUserId={auth.currentUser?.uid || clinician.id}
           clinicianName={profName || 'Klgo. Aldo Olivares Araya'}
+          clinicianSpecialty={profSpecialty}
+          clinicianRegistry={profRegistry}
           existingPatients={patients}
           groups={workshopGroups}
           participants={workshopParticipants}
           evaluations={workshopEvaluations}
           sessions={workshopSessions}
+          briefAnamnesisList={workshopAnamnesis}
+          familyReports={workshopFamilyReports}
         />
       )}
 

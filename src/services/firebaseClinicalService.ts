@@ -1307,6 +1307,8 @@ export const firebaseClinicalService = {
       let psychomotorParticipants: any[] = [];
       let psychomotorSessions: any[] = [];
       let psychomotorEvals: any[] = [];
+      let psychomotorAnamnesis: any[] = [];
+      let psychomotorFamilyReports: any[] = [];
       let progressReports: any[] = [];
       let adaptiveWeeklyPlans: any[] = [];
       let userProfile: any = null;
@@ -1328,6 +1330,8 @@ export const firebaseClinicalService = {
           participantsSnap,
           sessionsSnap,
           workshopEvalsSnap,
+          workshopAnamnesisSnap,
+          workshopFamilyReportsSnap,
           progressReportsSnap,
           adaptivePlansSnap
         ] = await Promise.all([
@@ -1346,6 +1350,8 @@ export const firebaseClinicalService = {
           getDocs(collection(db, 'users', uid, 'psychomotorParticipants')),
           getDocs(collection(db, 'users', uid, 'psychomotorSessions')),
           getDocs(collection(db, 'users', uid, 'psychomotorEvals')),
+          getDocs(collection(db, 'users', uid, 'psychomotorAnamnesis')),
+          getDocs(collection(db, 'users', uid, 'psychomotorFamilyReports')),
           getDocs(collection(db, 'users', uid, 'progressReports')),
           getDocs(collection(db, 'users', uid, 'adaptiveWeeklyPlans'))
         ]);
@@ -1378,13 +1384,15 @@ export const firebaseClinicalService = {
         psychomotorParticipants = participantsSnap.docs.map(d => d.data());
         psychomotorSessions = sessionsSnap.docs.map(d => d.data());
         psychomotorEvals = workshopEvalsSnap.docs.map(d => d.data());
+        psychomotorAnamnesis = workshopAnamnesisSnap.docs.map(d => d.data());
+        psychomotorFamilyReports = workshopFamilyReportsSnap.docs.map(d => d.data());
         progressReports = progressReportsSnap.docs.map(d => d.data());
         adaptiveWeeklyPlans = adaptivePlansSnap.docs.map(d => d.data());
       }
 
       const backupData = {
         exportDate: new Date().toISOString(),
-        version: '3.1.0-firebase-complete-cloud-backup',
+        version: '3.2.0-firebase-complete-cloud-backup',
         userId: uid || userId,
         institution: 'Centro Kinésico Infantil Kinesfera Copiapó',
         counts: {
@@ -1403,7 +1411,9 @@ export const firebaseClinicalService = {
           psychomotorGroups: psychomotorGroups.length,
           psychomotorParticipants: psychomotorParticipants.length,
           psychomotorSessions: psychomotorSessions.length,
-          psychomotorEvals: psychomotorEvals.length
+          psychomotorEvals: psychomotorEvals.length,
+          psychomotorAnamnesis: psychomotorAnamnesis.length,
+          psychomotorFamilyReports: psychomotorFamilyReports.length
         },
         patientsCount: patients.length,
         notesCount: progressNotes.length,
@@ -1423,7 +1433,9 @@ export const firebaseClinicalService = {
         psychomotorGroups,
         psychomotorParticipants,
         psychomotorSessions,
-        psychomotorEvals
+        psychomotorEvals,
+        psychomotorAnamnesis,
+        psychomotorFamilyReports
       };
 
       const jsonStr = JSON.stringify(backupData, null, 2);

@@ -1213,6 +1213,7 @@ export interface PsychomotorParticipant {
   caregiverName: string;
   caregiverPhone: string;
   caregiverEmail?: string;
+  caregiverAddress?: string;
   enrollmentDate: string;
   consent: ParentalConsent;
   // Pagos del Taller
@@ -1254,8 +1255,142 @@ export interface PsychomotorParticipantEvaluation {
   evaluatorName: string;
   scores: Record<PsychomotorAreaKey, PsychomotorEvaluationAreaScore>;
   generalObservations: string;
-  hasInstructionFollowLimitation: boolean; // Si seguimientoDeInstrucciones <= 2
+  hasInstructionFollowLimitation: boolean; // Si seguimientoDeInstrucciones <= 2 o anamnesis indica "no"
   recommendedGoals: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+// ============================================================================
+// ANAMNESIS BREVE DE TALLERES (5-8 MIN, PREVIA A LA ESCALA INICIAL)
+// ============================================================================
+
+export type MilestonePaceOption = 'dentro_esperado' | 'mas_tarde' | 'no_sabe';
+export type WorkshopTriState = 'si' | 'a_veces' | 'no' | 'no_sabe';
+export type WorkshopInstructionFollowOption = 'si' | 'a_veces' | 'no';
+export type WorkshopYesNoOption = 'si' | 'no';
+export type WorkshopSocialPlayOption = 'solo' | 'con_otros_ninos' | 'con_adultos' | 'mixto';
+export type WorkshopCommunicationMode = 'gestos' | 'palabras' | 'frases' | 'mixto';
+export type WorkshopPregnancyOption = 'termino' | 'prematuro' | 'no_sabe';
+
+export interface PsychomotorBriefAnamnesis {
+  id: string;
+  userId: string;
+  groupId: string;
+  participantId: string;
+  evaluationDate: string; // YYYY-MM-DD
+  evaluatorName: string;
+  filledBy: 'Apoderado' | 'Profesional';
+
+  // a) Datos del niño y la familia
+  childFullName: string;
+  birthDate: string;
+  chronologicalAgeText: string;
+  caregiverName: string;
+  caregiverPhone: string;
+  caregiverEmail?: string;
+  caregiverAddress?: string;
+  livesWith: string;
+  attendsSchoolOrKindergarten: WorkshopYesNoOption;
+  schoolOrGrade?: string;
+
+  // b) Desarrollo y salud
+  pregnancyAndBirth: WorkshopPregnancyOption;
+  gestationalWeeks?: string;
+  milestones: {
+    sitting: MilestonePaceOption;
+    crawling: MilestonePaceOption;
+    walking: MilestonePaceOption;
+    firstWords: MilestonePaceOption;
+  };
+  diagnoses: string;
+  allergies: string;
+  medications: string;
+  currentTherapies: string;
+  relevantSurgeriesOrIllnesses: string;
+
+  // c) Movimiento y juego
+  motorSkills: {
+    runs: WorkshopTriState;
+    jumps: WorkshopTriState;
+    climbsStairs: WorkshopTriState;
+    ridesTricycleOrBike: WorkshopTriState;
+    catchesOrThrowsBall: WorkshopTriState;
+  };
+  favoritePlay: string;
+  enjoyedActivities: string;
+  avoidedActivities: string;
+  socialPlayPattern: WorkshopSocialPlayOption;
+
+  // d) Comunicación y conducta
+  followsSimpleInstructions: WorkshopInstructionFollowOption;
+  followsTwoStepInstructions: WorkshopInstructionFollowOption;
+  communicationMode: WorkshopCommunicationMode;
+  sensoryReactions: {
+    noises: string;
+    textures: string;
+    routineChanges: string;
+    parentSeparation: string;
+  };
+  sleepDifficulties: WorkshopYesNoOption;
+  sleepComment?: string;
+  feedingDifficulties: WorkshopYesNoOption;
+  feedingComment?: string;
+
+  // e) Expectativas de la familia
+  expectedGoalFromWorkshop: string;
+  mainConcernOrImprovement: string;
+
+  // f) Consentimiento del apoderado (obligatorio antes de guardar datos clínicos)
+  consent: ParentalConsent;
+
+  observations?: string;
+  autoFollowInstructionsGoalAdded?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+// ============================================================================
+// INFORME BREVE PARA FAMILIAS (1 PÁGINA) EN TALLERES DE PSICOMOTRICIDAD
+// ============================================================================
+
+export type WorkshopTrafficLightColor = 'verde' | 'amarillo' | 'rojo';
+
+export interface WorkshopFamilyAreaItem {
+  key: PsychomotorAreaKey;
+  label: string;
+  score: number; // 1 a 4
+  trafficLight: WorkshopTrafficLightColor;
+  levelLabel: string;
+  note?: string;
+}
+
+export interface PsychomotorFamilyReport {
+  id: string;
+  userId: string;
+  groupId: string;
+  participantId: string;
+  sourceEvalId: string;
+  sourceAnamnesisId?: string;
+  reportDate: string; // YYYY-MM-DD
+  childName: string;
+  childBirthDate: string;
+  chronologicalAgeText: string;
+  workshopName: string;
+  workshopSchedule: string;
+  workshopLocation: string;
+  professionalName: string;
+  professionalSpecialty?: string;
+  professionalRegistry?: string;
+  loQueObservamos: string; // 3 a 5 líneas en lenguaje cercano
+  fortalezas: string[]; // 2 a 3
+  areasAPotenciar: WorkshopFamilyAreaItem[]; // 2 a 3 con semáforo
+  objetivosTaller: string[];
+  recomendacionesHogar: string[]; // Máximo 3, concretas y basadas en juego
+  areaChartScores: WorkshopFamilyAreaItem[]; // 7 áreas evaluadas
+  chartExplanation: string;
+  preferredChartType?: 'bar' | 'radar';
+  attendancePercent?: number;
   createdAt: string;
   updatedAt: string;
 }

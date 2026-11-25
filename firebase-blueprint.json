@@ -296,6 +296,42 @@
         "updatedAt": { "type": "string", "description": "Last updated timestamp" }
       },
       "required": ["id", "userId", "patientId", "generatedDate"]
+    },
+    "PsychomotorBriefAnamnesis": {
+      "title": "PsychomotorBriefAnamnesis",
+      "description": "Private 5-8 minute brief anamnesis for a psychomotor workshop participant stored strictly under authenticated owner UID",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Anamnesis ID" },
+        "userId": { "type": "string", "description": "Owner clinician UID" },
+        "groupId": { "type": "string", "description": "Workshop group ID" },
+        "participantId": { "type": "string", "description": "Workshop participant ID" },
+        "evaluationDate": { "type": "string", "description": "Date completed (YYYY-MM-DD)" },
+        "childFullName": { "type": "string", "description": "Child full name" },
+        "consent": { "type": "object", "description": "Mandatory caregiver informed consent record" },
+        "updatedAt": { "type": "string", "description": "Last updated timestamp" }
+      },
+      "required": ["id", "userId", "groupId", "participantId", "evaluationDate", "consent"]
+    },
+    "PsychomotorFamilyReport": {
+      "title": "PsychomotorFamilyReport",
+      "description": "One-page family report saved with date per workshop participant under authenticated owner UID",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Family report ID" },
+        "userId": { "type": "string", "description": "Owner clinician UID" },
+        "groupId": { "type": "string", "description": "Workshop group ID" },
+        "participantId": { "type": "string", "description": "Workshop participant ID" },
+        "sourceEvalId": { "type": "string", "description": "Initial evaluation ID" },
+        "reportDate": { "type": "string", "description": "Report date (YYYY-MM-DD)" },
+        "loQueObservamos": { "type": "string", "description": "Warm 3-5 line family summary" },
+        "fortalezas": { "type": "array", "description": "Child strengths (2-3)" },
+        "areasAPotenciar": { "type": "array", "description": "Areas to boost with traffic-light indicators (2-3)" },
+        "objetivosTaller": { "type": "array", "description": "Workshop goals for child" },
+        "recomendacionesHogar": { "type": "array", "description": "Up to 3 play-based home tips" },
+        "updatedAt": { "type": "string", "description": "Last updated timestamp" }
+      },
+      "required": ["id", "userId", "groupId", "participantId", "reportDate"]
     }
   },
   "firestore": {
@@ -342,6 +378,14 @@
     "/users/{userId}/adaptiveWeeklyPlans/{planId}": {
       "schema": "AdaptiveWeeklyPlan",
       "description": "Saved adaptive weekly home practice guides (WhatsApp)"
+    },
+    "/users/{userId}/psychomotorAnamnesis/{anamnesisId}": {
+      "schema": "PsychomotorBriefAnamnesis",
+      "description": "Brief anamnesis records for psychomotor workshop participants (private health data of minors)"
+    },
+    "/users/{userId}/psychomotorFamilyReports/{reportId}": {
+      "schema": "PsychomotorFamilyReport",
+      "description": "Saved one-page family reports per workshop participant with date"
     },
     "/users/{userId}/marketingPlan/{planId}": {
       "schema": "MarketingPlan",

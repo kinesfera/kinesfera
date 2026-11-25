@@ -117,6 +117,16 @@ service cloud.firestore {
         allow get, write: if isOwner(userId) && isValidId(evalId);
       }
 
+      match /psychomotorAnamnesis/{anamnesisId} {
+        allow list: if isOwner(userId);
+        allow get, write: if isOwner(userId) && isValidId(anamnesisId);
+      }
+
+      match /psychomotorFamilyReports/{reportId} {
+        allow list: if isOwner(userId);
+        allow get, write: if isOwner(userId) && isValidId(reportId);
+      }
+
       // Informes de Progreso periódicos (antes y después)
       match /progressReports/{reportId} {
         allow list: if isOwner(userId);

@@ -15,7 +15,9 @@ import {
   PsychomotorParticipantEvaluation,
   PsychomotorWorkshopSession,
   PsychomotorAreaKey,
-  AggregatedWorkshopMarketingPayload
+  AggregatedWorkshopMarketingPayload,
+  PsychomotorBriefAnamnesis,
+  PsychomotorFamilyReport
 } from '../types';
 import { 
   sanitizeForFirestore, 
@@ -29,7 +31,9 @@ const STORAGE_KEYS = {
   GROUPS: 'kinesfera_psychomotor_groups_v1',
   PARTICIPANTS: 'kinesfera_psychomotor_participants_v1',
   EVALS: 'kinesfera_psychomotor_evals_v1',
-  SESSIONS: 'kinesfera_psychomotor_sessions_v1'
+  SESSIONS: 'kinesfera_psychomotor_sessions_v1',
+  ANAMNESIS: 'kinesfera_psychomotor_anamnesis_v1',
+  FAMILY_REPORTS: 'kinesfera_psychomotor_family_reports_v1'
 };
 
 export const PSYCHOMOTOR_AREAS: { key: PsychomotorAreaKey; label: string; description: string }[] = [
@@ -125,11 +129,25 @@ export const psychomotorWorkshopService = {
   },
 
   async deleteGroup(userId: string, groupId: string): Promise<void> {
-    if (!userId) return;
+    if (!userId) {
+      reportFirebaseErrorToUI('No se puede eliminar grupo: sesión no autenticada.');
+      throw new Error('Usuario no autenticado.');
+    }
     const gid = sanitizeDocId(groupId, 'group');
     const docPath = `users/${userId}/psychomotorGroups/${gid}`;
     try {
-      await deleteDoc(doc(db, 'users', userId, 'psychomotorGroups', gid));
+      const targetRef = doc(db, 'users', userId, 'psychomotorGroups', gid);
+      const snap = await getDoc(targetRef);
+      if (snap.exists()) {
+        await deleteDoc(targetRef);
+        return;
+      }
+      const colSnap = await getDocs(collection(db, 'users', userId, 'psychomotorGroups'));
+      for (const d of colSnap.docs) {
+        if (d.id === groupId || d.data()?.id === groupId || d.data()?.id === gid) {
+          await deleteDoc(d.ref);
+        }
+      }
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, docPath);
     }
@@ -184,11 +202,26 @@ export const psychomotorWorkshopService = {
   },
 
   async deleteParticipant(userId: string, participantId: string): Promise<void> {
-    if (!userId) return;
+    if (!userId) {
+      reportFirebaseErrorToUI('No se puede eliminar participante: sesión no autenticada.');
+      throw new Error('Usuario no autenticado.');
+    }
     const pid = sanitizeDocId(participantId, 'part');
     const docPath = `users/${userId}/psychomotorParticipants/${pid}`;
     try {
-      await deleteDoc(doc(db, 'users', userId, 'psychomotorParticipants', pid));
+      const targetRef = doc(db, 'users', userId, 'psychomotorParticipants', pid);
+      const snap = await getDoc(targetRef);
+      if (snap.exists()) {
+        await deleteDoc(targetRef);
+        return;
+      }
+      // Fallback: si el ID del documento en Firestore difiere del campo id guardado
+      const colSnap = await getDocs(collection(db, 'users', userId, 'psychomotorParticipants'));
+      for (const d of colSnap.docs) {
+        if (d.id === participantId || d.data()?.id === participantId || d.data()?.id === pid) {
+          await deleteDoc(d.ref);
+        }
+      }
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, docPath);
     }
@@ -218,7 +251,11 @@ export const psychomotorWorkshopService = {
     }
   },
 
-  async saveEvaluation(userId: string, evaluation: PsychomotorParticipantEvaluation): Promise<PsychomotorParticipantEvaluation> {
+  async saveEvaluation(
+    userId: string,
+    evaluation: PsychomotorParticipantEvaluation,
+    options?: { hasAnamnesisInstructionNo?: boolean }
+  ): Promise<PsychomotorParticipantEvaluation> {
     if (!userId) {
       reportFirebaseErrorToUI('No se puede guardar la evaluación del taller: usuario no autenticado.');
       throw new Error('Usuario no autenticado.');
@@ -227,8 +264,10 @@ export const psychomotorWorkshopService = {
     const docPath = `users/${userId}/psychomotorEvals/${eid}`;
 
     // Revisar si el seguimiento de instrucciones requiere el objetivo automático
+    // (ya sea por escala <= 2 o porque la Anamnesis Breve indicó "no" en seguimiento de instrucciones)
     const instructionScore = evaluation.scores?.seguimientoDeInstrucciones?.score || 4;
-    const hasInstructionFollowLimitation = instructionScore <= 2;
+    const hasInstructionFollowLimitation =
+      instructionScore <= 2 || Boolean(options?.hasAnamnesisInstructionNo);
 
     const recommendedGoals = [...(evaluation.recommendedGoals || [])];
     if (hasInstructionFollowLimitation && !recommendedGoals.includes(INSTRUCTION_FOLLOWING_AUTOMATIC_GOAL)) {
@@ -323,6 +362,151 @@ export const psychomotorWorkshopService = {
     const docPath = `users/${userId}/psychomotorSessions/${sid}`;
     try {
       await deleteDoc(doc(db, 'users', userId, 'psychomotorSessions', sid));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, docPath);
+    }
+  },
+
+  // ==========================================================================
+  // ANAMNESIS BREVE (DATOS SENSIBLES DE MENORES - SOLO BAJO UID AUTENTICADO)
+  // ==========================================================================
+  subscribeAnamnesis(userId: string, onUpdate: (list: PsychomotorBriefAnamnesis[]) => void): Unsubscribe {
+    const colPath = `users/${userId}/psychomotorAnamnesis`;
+    try {
+      const colRef = collection(db, 'users', userId, 'psychomotorAnamnesis');
+      return onSnapshot(colRef, (snapshot) => {
+        const list: PsychomotorBriefAnamnesis[] = [];
+        snapshot.forEach((d) => {
+          const data = d.data() as PsychomotorBriefAnamnesis;
+          list.push({ ...data, id: data.id || d.id });
+        });
+        list.sort((a, b) => new Date(b.updatedAt || b.evaluationDate).getTime() - new Date(a.updatedAt || a.evaluationDate).getTime());
+        try {
+          localStorage.setItem(STORAGE_KEYS.ANAMNESIS, JSON.stringify(list));
+        } catch {
+          // Ignore localStorage quota warnings
+        }
+        onUpdate(list);
+      }, (error) => {
+        handleFirestoreError(error, OperationType.LIST, colPath);
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, colPath);
+      return () => {};
+    }
+  },
+
+  async saveBriefAnamnesis(
+    userId: string,
+    anamnesis: PsychomotorBriefAnamnesis
+  ): Promise<PsychomotorBriefAnamnesis> {
+    if (!userId) {
+      reportFirebaseErrorToUI('No se puede guardar la anamnesis breve: usuario no autenticado.');
+      throw new Error('Usuario no autenticado.');
+    }
+    if (!anamnesis.consent?.granted || !anamnesis.consent?.grantedBy?.trim() || !anamnesis.consent?.consentDate?.trim()) {
+      const msg = 'Consentimiento obligatorio: debes registrar quién otorgó el consentimiento y la fecha antes de guardar datos clínicos del participante.';
+      reportFirebaseErrorToUI(msg);
+      throw new Error(msg);
+    }
+
+    const aid = sanitizeDocId(anamnesis.id || `panam_${anamnesis.participantId}`, 'panam');
+    const docPath = `users/${userId}/psychomotorAnamnesis/${aid}`;
+    const autoGoal =
+      anamnesis.followsSimpleInstructions === 'no' ||
+      anamnesis.followsTwoStepInstructions === 'no';
+
+    const cleanAnamnesis: PsychomotorBriefAnamnesis = sanitizeForFirestore({
+      ...anamnesis,
+      id: aid,
+      userId,
+      autoFollowInstructionsGoalAdded: autoGoal,
+      updatedAt: new Date().toISOString()
+    });
+
+    try {
+      const docRef = doc(db, 'users', userId, 'psychomotorAnamnesis', aid);
+      await setDoc(docRef, cleanAnamnesis, { merge: true });
+      return cleanAnamnesis;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, docPath);
+      return cleanAnamnesis;
+    }
+  },
+
+  async deleteBriefAnamnesis(userId: string, anamnesisId: string): Promise<void> {
+    if (!userId) return;
+    const aid = sanitizeDocId(anamnesisId, 'panam');
+    const docPath = `users/${userId}/psychomotorAnamnesis/${aid}`;
+    try {
+      await deleteDoc(doc(db, 'users', userId, 'psychomotorAnamnesis', aid));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, docPath);
+    }
+  },
+
+  // ==========================================================================
+  // INFORMES BREVES PARA FAMILIAS (GUARDADOS CON FECHA EN FICHA DEL PARTICIPANTE)
+  // ==========================================================================
+  subscribeFamilyReports(userId: string, onUpdate: (list: PsychomotorFamilyReport[]) => void): Unsubscribe {
+    const colPath = `users/${userId}/psychomotorFamilyReports`;
+    try {
+      const colRef = collection(db, 'users', userId, 'psychomotorFamilyReports');
+      return onSnapshot(colRef, (snapshot) => {
+        const list: PsychomotorFamilyReport[] = [];
+        snapshot.forEach((d) => {
+          const data = d.data() as PsychomotorFamilyReport;
+          list.push({ ...data, id: data.id || d.id });
+        });
+        list.sort((a, b) => new Date(b.reportDate || b.updatedAt).getTime() - new Date(a.reportDate || a.updatedAt).getTime());
+        try {
+          localStorage.setItem(STORAGE_KEYS.FAMILY_REPORTS, JSON.stringify(list));
+        } catch {
+          // Ignore localStorage quota warnings
+        }
+        onUpdate(list);
+      }, (error) => {
+        handleFirestoreError(error, OperationType.LIST, colPath);
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, colPath);
+      return () => {};
+    }
+  },
+
+  async saveFamilyReport(
+    userId: string,
+    report: PsychomotorFamilyReport
+  ): Promise<PsychomotorFamilyReport> {
+    if (!userId) {
+      reportFirebaseErrorToUI('No se puede guardar el informe familiar: usuario no autenticado.');
+      throw new Error('Usuario no autenticado.');
+    }
+    const rid = sanitizeDocId(report.id || `pfamrep_${report.participantId}_${report.reportDate}`, 'pfamrep');
+    const docPath = `users/${userId}/psychomotorFamilyReports/${rid}`;
+    const cleanReport: PsychomotorFamilyReport = sanitizeForFirestore({
+      ...report,
+      id: rid,
+      userId,
+      updatedAt: new Date().toISOString()
+    });
+
+    try {
+      const docRef = doc(db, 'users', userId, 'psychomotorFamilyReports', rid);
+      await setDoc(docRef, cleanReport, { merge: true });
+      return cleanReport;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, docPath);
+      return cleanReport;
+    }
+  },
+
+  async deleteFamilyReport(userId: string, reportId: string): Promise<void> {
+    if (!userId) return;
+    const rid = sanitizeDocId(reportId, 'pfamrep');
+    const docPath = `users/${userId}/psychomotorFamilyReports/${rid}`;
+    try {
+      await deleteDoc(doc(db, 'users', userId, 'psychomotorFamilyReports', rid));
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, docPath);
     }

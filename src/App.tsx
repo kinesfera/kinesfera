@@ -15,6 +15,8 @@ import {
   PsychomotorParticipant,
   PsychomotorParticipantEvaluation,
   PsychomotorWorkshopSession,
+  PsychomotorBriefAnamnesis,
+  PsychomotorFamilyReport,
   ProgressReportRecord,
   AdaptiveWeeklyPlanRecord
 } from './types';
@@ -75,11 +77,13 @@ export default function App() {
   const [comprehensiveReports, setComprehensiveReports] = useState<ComprehensiveReport[]>([]);
   const [leads, setLeads] = useState<LeadProspect[]>(INITIAL_LEADS);
 
-  // Talleres de Psicomotricidad (Grupal, Evaluaciones 7 áreas, Sesiones y Pagos)
+  // Talleres de Psicomotricidad (Grupal, Anamnesis Breve, Evaluaciones 7 áreas, Sesiones, Pagos e Informes Familiares)
   const [workshopGroups, setWorkshopGroups] = useState<PsychomotorWorkshopGroup[]>([]);
   const [workshopParticipants, setWorkshopParticipants] = useState<PsychomotorParticipant[]>([]);
   const [workshopEvaluations, setWorkshopEvaluations] = useState<PsychomotorParticipantEvaluation[]>([]);
   const [workshopSessions, setWorkshopSessions] = useState<PsychomotorWorkshopSession[]>([]);
+  const [workshopAnamnesis, setWorkshopAnamnesis] = useState<PsychomotorBriefAnamnesis[]>([]);
+  const [workshopFamilyReports, setWorkshopFamilyReports] = useState<PsychomotorFamilyReport[]>([]);
 
   // Informes de Progreso periódicos & Pautas Semanales Adaptativas
   const [progressReports, setProgressReports] = useState<ProgressReportRecord[]>([]);
@@ -139,6 +143,8 @@ export default function App() {
         setWorkshopParticipants([]);
         setWorkshopEvaluations([]);
         setWorkshopSessions([]);
+        setWorkshopAnamnesis([]);
+        setWorkshopFamilyReports([]);
         setProgressReports([]);
         setAdaptiveWeeklyPlans([]);
         setAuthLoading(false);
@@ -231,6 +237,14 @@ export default function App() {
       setWorkshopSessions(remoteSessions);
     });
 
+    const unsubWorkshopAnamnesis = psychomotorWorkshopService.subscribeAnamnesis(uid, (remoteAnamnesis) => {
+      setWorkshopAnamnesis(remoteAnamnesis);
+    });
+
+    const unsubWorkshopFamilyReports = psychomotorWorkshopService.subscribeFamilyReports(uid, (remoteFamilyReports) => {
+      setWorkshopFamilyReports(remoteFamilyReports);
+    });
+
     const unsubProgressReports = firebaseClinicalService.subscribeProgressReports(uid, (remotePR) => {
       setProgressReports(remotePR);
     });
@@ -249,6 +263,8 @@ export default function App() {
       unsubParticipants();
       unsubWorkshopEvals();
       unsubSessions();
+      unsubWorkshopAnamnesis();
+      unsubWorkshopFamilyReports();
       unsubProgressReports();
       unsubAdaptivePlans();
     };
@@ -725,6 +741,8 @@ export default function App() {
             workshopParticipants={workshopParticipants}
             workshopEvaluations={workshopEvaluations}
             workshopSessions={workshopSessions}
+            workshopAnamnesis={workshopAnamnesis}
+            workshopFamilyReports={workshopFamilyReports}
             progressReports={progressReports}
             adaptiveWeeklyPlans={adaptiveWeeklyPlans}
             onAssignExercise={handleAssignExercise}
@@ -769,6 +787,8 @@ export default function App() {
                 workshopParticipants={workshopParticipants}
                 workshopEvaluations={workshopEvaluations}
                 workshopSessions={workshopSessions}
+                workshopAnamnesis={workshopAnamnesis}
+                workshopFamilyReports={workshopFamilyReports}
                 progressReports={progressReports}
                 adaptiveWeeklyPlans={adaptiveWeeklyPlans}
                 onAssignExercise={handleAssignExercise}

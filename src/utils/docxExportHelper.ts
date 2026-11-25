@@ -24,8 +24,10 @@ import {
   ProgressChartSeries,
   ProgressMetricRow,
   ProgressReportRecord,
+  PsychomotorFamilyReport,
   SPMEvaluationRecord,
-  User
+  User,
+  WorkshopFamilyAreaItem
 } from '../types';
 import { calculatePatientAge, formatDateDMY } from './ageHelper';
 import { CompanyBranding, getCompanyBranding } from './brandingConfig';
@@ -2834,6 +2836,582 @@ export async function downloadComprehensiveReportAsDocx(
     hineHistory,
     familyRelationOverride
   );
+  const blob = await Packer.toBlob(doc);
+  triggerBrowserDownload(blob, filename);
+  return filename;
+}
+
+// ============================================================================
+// TALLERES DE PSICOMOTRICIDAD: INFORME BREVE PARA FAMILIAS (1 PÁGINA .DOCX)
+// ============================================================================
+
+export function buildWorkshopFamilyDocxFilename(childName?: string, reportDate?: string): string {
+  const safeName = sanitizeFilenameSegment(childName);
+  const isoDate = extractIsoDateYMD(reportDate);
+  return `Informe_Familia_Taller_${safeName}_${isoDate}.docx`;
+}
+
+export async function renderWorkshopFamilyChartToPng(
+  scores: WorkshopFamilyAreaItem[],
+  chartType: 'bar' | 'radar' = 'bar'
+): Promise<{ data: Uint8Array; width: number; height: number } | null> {
+  if (!scores || scores.length === 0) return null;
+
+  const docDisplayW = 460;
+  const docDisplayH = 190;
+
+  if (typeof document === 'undefined') {
+    // Deterministic valid PNG raster placeholder for Node/CLI verification
+    const w = 460;
+    const h = 190;
+    const rgba = new Uint8Array(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const idx = (y * w + x) * 4;
+        const border = x < 2 || y < 2 || x >= w - 2 || y >= h - 2;
+        const isBar = y > 22 && y < h - 22 && x > 140 && x < 390 && (y % 22) < 12;
+        if (border) {
+          rgba[idx] = 203;
+          rgba[idx + 1] = 213;
+          rgba[idx + 2] = 225;
+        } else if (isBar) {
+          rgba[idx] = 8;
+          rgba[idx + 1] = 145;
+          rgba[idx + 2] = 178;
+        } else {
+          rgba[idx] = 255;
+          rgba[idx + 1] = 255;
+          rgba[idx + 2] = 255;
+        }
+        rgba[idx + 3] = 255;
+      }
+    }
+    return {
+      data: encodeRgbaToPng(w, h, rgba),
+      width: docDisplayW,
+      height: docDisplayH
+    };
+  }
+
+  const width = 920;
+  const height = 380;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, width, height);
+  ctx.strokeStyle = '#E2E8F0';
+  ctx.lineWidth = 3;
+  drawRoundedRect(ctx, 4, 4, width - 8, height - 8, 16);
+  ctx.stroke();
+
+  ctx.fillStyle = '#0F172A';
+  ctx.font = 'bold 24px Calibri, Arial, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText('Perfil de las 7 Áreas Psicomotrices (Escala 1 a 4)', 28, 38);
+
+  if (chartType === 'radar' && scores.length >= 3) {
+    const cx = width / 2;
+    const cy = 210;
+    const maxR = 115;
+    const n = scores.length;
+
+    [1, 2, 3, 4].forEach(lv => {
+      const r = (lv / 4) * maxR;
+      ctx.strokeStyle = '#E2E8F0';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      scores.forEach((_, i) => {
+        const ang = -Math.PI / 2 + (2 * Math.PI * i) / n;
+        const px = cx + r * Math.cos(ang);
+        const py = cy + r * Math.sin(ang);
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      });
+      ctx.closePath();
+      ctx.stroke();
+    });
+
+    ctx.fillStyle = 'rgba(8, 145, 178, 0.24)';
+    ctx.strokeStyle = '#0891B2';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    scores.forEach((item, i) => {
+      const val = Math.max(0.4, item.score || 0);
+      const r = (val / 4) * maxR;
+      const ang = -Math.PI / 2 + (2 * Math.PI * i) / n;
+      const px = cx + r * Math.cos(ang);
+      const py = cy + r * Math.sin(ang);
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    });
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.font = 'bold 18px Calibri, Arial, sans-serif';
+    ctx.fillStyle = '#334155';
+    scores.forEach((item, i) => {
+      const ang = -Math.PI / 2 + (2 * Math.PI * i) / n;
+      const lx = cx + (maxR + 36) * Math.cos(ang);
+      const ly = cy + (maxR + 22) * Math.sin(ang);
+      ctx.textAlign = Math.cos(ang) > 0.2 ? 'left' : Math.cos(ang) < -0.2 ? 'right' : 'center';
+      ctx.fillText(`${item.label} (${item.score || '-'}/4)`, lx, ly);
+    });
+  } else {
+    const startY = 66;
+    const rowH = 42;
+    const trackX = 330;
+    const trackW = 490;
+
+    scores.forEach((item, idx) => {
+      const y = startY + idx * rowH;
+      ctx.fillStyle = '#1E293B';
+      ctx.font = 'bold 19px Calibri, Arial, sans-serif';
+      ctx.textAlign = 'left';
+      const lbl = item.label.length > 26 ? `${item.label.slice(0, 24)}…` : item.label;
+      ctx.fillText(lbl, 28, y + 20);
+
+      ctx.fillStyle = '#F1F5F9';
+      drawRoundedRect(ctx, trackX, y + 4, trackW, 22, 8);
+      ctx.fill();
+
+      const fillW = Math.max(16, ((item.score || 0) / 4) * trackW);
+      ctx.fillStyle =
+        item.trafficLight === 'verde' ? '#10B981' : item.trafficLight === 'amarillo' ? '#F59E0B' : '#EF4444';
+      drawRoundedRect(ctx, trackX, y + 4, fillW, 22, 8);
+      ctx.fill();
+
+      ctx.fillStyle = '#0F172A';
+      ctx.font = 'bold 20px Calibri, Arial, sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText(`${item.score || '-'}/4`, trackX + trackW + 16, y + 21);
+    });
+  }
+
+  const data = await canvasToPngUint8Array(canvas);
+  return { data, width: docDisplayW, height: docDisplayH };
+}
+
+export async function buildWorkshopFamilyReportDocxDocument(
+  report: PsychomotorFamilyReport
+): Promise<{ doc: Document; filename: string }> {
+  const branding = getCompanyBranding();
+  const emissionDateDMY = formatDateDMY(report.reportDate);
+  const compactMargin = 900; // ~1.6 cm para conservar formato compacto de 1 página carta
+  const compactContentW = PAGE_WIDTH_TWIPS - compactMargin * 2; // 10440 twips
+
+  const logoPng = await renderBrandingLogoPng(branding);
+  const chartPng = await renderWorkshopFamilyChartToPng(
+    report.areaChartScores || [],
+    report.preferredChartType || 'bar'
+  );
+
+  const children: Array<Paragraph | Table> = [];
+
+  // Banner Compacto con Logo Kinesfera
+  children.push(
+    new Table({
+      width: { size: compactContentW, type: WidthType.DXA },
+      columnWidths: [6940, 3500],
+      borders: {
+        ...BORDERLESS_TABLE,
+        bottom: { style: BorderStyle.SINGLE, size: 12, color: COLOR_CYAN_600 }
+      },
+      rows: [
+        new TableRow({
+          cantSplit: true,
+          children: [
+            new TableCell({
+              width: { size: 6940, type: WidthType.DXA },
+              verticalAlign: VerticalAlign.CENTER,
+              margins: { top: 20, bottom: 70, left: 0, right: 100 },
+              children: [
+                new Paragraph({
+                  spacing: { before: 0, after: 20 },
+                  children: [
+                    new TextRun({
+                      text: `${cleanText(branding.companyName).toUpperCase()} · TALLERES DE PSICOMOTRICIDAD`,
+                      font: FONT_FAMILY,
+                      size: 21,
+                      bold: true,
+                      color: COLOR_CYAN_800
+                    })
+                  ]
+                }),
+                new Paragraph({
+                  spacing: { before: 0, after: 20 },
+                  children: [
+                    new TextRun({
+                      text: 'INFORME BREVE PARA FAMILIAS',
+                      font: FONT_FAMILY,
+                      size: 28,
+                      bold: true,
+                      color: COLOR_SLATE_900
+                    })
+                  ]
+                }),
+                new Paragraph({
+                  spacing: { before: 0, after: 0 },
+                  children: [
+                    new TextRun({
+                      text: `Fecha de emisión: ${emissionDateDMY}  ·  ${cleanText(report.workshopName)}`,
+                      font: FONT_FAMILY,
+                      size: SMALL_SIZE,
+                      color: COLOR_SLATE_600
+                    })
+                  ]
+                })
+              ]
+            }),
+            new TableCell({
+              width: { size: 3500, type: WidthType.DXA },
+              verticalAlign: VerticalAlign.CENTER,
+              margins: { top: 20, bottom: 70, left: 100, right: 0 },
+              children: logoPng
+                ? [
+                    new Paragraph({
+                      alignment: AlignmentType.RIGHT,
+                      children: [
+                        new ImageRun({
+                          type: 'png',
+                          data: logoPng.data,
+                          transformation: { width: Math.round(logoPng.width * 0.85), height: Math.round(logoPng.height * 0.85) }
+                        })
+                      ]
+                    })
+                  ]
+                : []
+            })
+          ]
+        })
+      ]
+    })
+  );
+
+  // Datos del niño y del taller (tabla compacta)
+  children.push(
+    new Table({
+      width: { size: compactContentW, type: WidthType.DXA },
+      columnWidths: [5220, 5220],
+      borders: STANDARD_TABLE_BORDERS,
+      rows: [
+        new TableRow({
+          cantSplit: true,
+          children: [
+            new TableCell({
+              width: { size: 5220, type: WidthType.DXA },
+              shading: { type: ShadingType.CLEAR, color: 'auto', fill: COLOR_BG_SOFT },
+              margins: { top: 60, bottom: 60, left: 110, right: 110 },
+              children: [
+                new Paragraph({
+                  spacing: { before: 0, after: 20 },
+                  children: [
+                    new TextRun({ text: 'Participante: ', font: FONT_FAMILY, size: 20, bold: true, color: COLOR_SLATE_600 }),
+                    new TextRun({ text: cleanText(report.childName), font: FONT_FAMILY, size: 21, bold: true, color: COLOR_SLATE_900 })
+                  ]
+                }),
+                new Paragraph({
+                  spacing: { before: 0, after: 0 },
+                  children: [
+                    new TextRun({ text: 'Edad: ', font: FONT_FAMILY, size: 20, bold: true, color: COLOR_SLATE_600 }),
+                    new TextRun({ text: cleanText(report.chronologicalAgeText), font: FONT_FAMILY, size: 20, color: COLOR_SLATE_900 })
+                  ]
+                })
+              ]
+            }),
+            new TableCell({
+              width: { size: 5220, type: WidthType.DXA },
+              shading: { type: ShadingType.CLEAR, color: 'auto', fill: COLOR_BG_SOFT },
+              margins: { top: 60, bottom: 60, left: 110, right: 110 },
+              children: [
+                new Paragraph({
+                  spacing: { before: 0, after: 20 },
+                  children: [
+                    new TextRun({ text: 'Horario: ', font: FONT_FAMILY, size: 20, bold: true, color: COLOR_SLATE_600 }),
+                    new TextRun({ text: cleanText(report.workshopSchedule), font: FONT_FAMILY, size: 20, color: COLOR_SLATE_900 })
+                  ]
+                }),
+                new Paragraph({
+                  spacing: { before: 0, after: 0 },
+                  children: [
+                    new TextRun({ text: 'Lugar: ', font: FONT_FAMILY, size: 20, bold: true, color: COLOR_SLATE_600 }),
+                    new TextRun({ text: cleanText(report.workshopLocation), font: FONT_FAMILY, size: 20, color: COLOR_SLATE_900 })
+                  ]
+                })
+              ]
+            })
+          ]
+        })
+      ]
+    })
+  );
+
+  // Lo que observamos
+  children.push(
+    new Paragraph({
+      keepNext: true,
+      spacing: { before: 120, after: 50 },
+      children: [
+        new TextRun({ text: 'LO QUE OBSERVAMOS', font: FONT_FAMILY, size: 22, bold: true, color: COLOR_CYAN_800 })
+      ]
+    }),
+    ...makeMultilineParagraphs(report.loQueObservamos, {
+      size: 21,
+      spacingAfter: 80,
+      shadingFill: 'F0FDFA',
+      borderColor: COLOR_CYAN_600
+    })
+  );
+
+  // Fortalezas y Áreas a potenciar en tabla de 2 columnas (cantSplit)
+  const fortalezasCellParas: Paragraph[] = [
+    new Paragraph({
+      spacing: { before: 0, after: 50 },
+      children: [new TextRun({ text: 'FORTALEZAS DEL NIÑO', font: FONT_FAMILY, size: 21, bold: true, color: '065F46' })]
+    }),
+    ...(report.fortalezas || []).slice(0, 3).map(
+      f =>
+        new Paragraph({
+          spacing: { before: 10, after: 40, line: 245 },
+          indent: { left: 180, hanging: 120 },
+          children: [
+            new TextRun({ text: '• ', font: FONT_FAMILY, size: 20, bold: true, color: '059669' }),
+            new TextRun({ text: cleanText(f), font: FONT_FAMILY, size: 20, color: COLOR_SLATE_900 })
+          ]
+        })
+    )
+  ];
+
+  const areasCellParas: Paragraph[] = [
+    new Paragraph({
+      spacing: { before: 0, after: 50 },
+      children: [new TextRun({ text: 'ÁREAS A POTENCIAR (SEMÁFORO)', font: FONT_FAMILY, size: 21, bold: true, color: COLOR_CYAN_800 })]
+    }),
+    ...(report.areasAPotenciar || []).slice(0, 3).map(a => {
+      const badgeColor = a.trafficLight === 'verde' ? '065F46' : a.trafficLight === 'amarillo' ? '92400E' : '991B1B';
+      const dot = a.trafficLight === 'verde' ? '● ' : a.trafficLight === 'amarillo' ? '▲ ' : '■ ';
+      return new Paragraph({
+        spacing: { before: 10, after: 45, line: 245 },
+        children: [
+          new TextRun({ text: dot, font: FONT_FAMILY, size: 20, bold: true, color: badgeColor }),
+          new TextRun({ text: `${cleanText(a.label)} (${cleanText(a.levelLabel)})`, font: FONT_FAMILY, size: 20, bold: true, color: badgeColor }),
+          ...(a.note
+            ? [new TextRun({ text: ` — ${cleanText(a.note)}`, font: FONT_FAMILY, size: 19, color: COLOR_SLATE_700 })]
+            : [])
+        ]
+      });
+    })
+  ];
+
+  children.push(
+    new Table({
+      width: { size: compactContentW, type: WidthType.DXA },
+      columnWidths: [5220, 5220],
+      borders: STANDARD_TABLE_BORDERS,
+      rows: [
+        new TableRow({
+          cantSplit: true,
+          children: [
+            new TableCell({
+              width: { size: 5220, type: WidthType.DXA },
+              margins: { top: 70, bottom: 70, left: 110, right: 110 },
+              children: fortalezasCellParas
+            }),
+            new TableCell({
+              width: { size: 5220, type: WidthType.DXA },
+              margins: { top: 70, bottom: 70, left: 110, right: 110 },
+              children: areasCellParas
+            })
+          ]
+        })
+      ]
+    })
+  );
+
+  // Gráfico PNG de las 7 áreas + explicación breve
+  if (chartPng) {
+    children.push(
+      new Paragraph({
+        alignment: AlignmentType.CENTER,
+        keepNext: true,
+        spacing: { before: 100, after: 30 },
+        children: [
+          new ImageRun({
+            type: 'png',
+            data: chartPng.data,
+            transformation: { width: Math.round(chartPng.width * 0.9), height: Math.round(chartPng.height * 0.9) }
+          })
+        ]
+      }),
+      new Paragraph({
+        alignment: AlignmentType.CENTER,
+        spacing: { before: 0, after: 80 },
+        children: [
+          new TextRun({
+            text: cleanText(report.chartExplanation),
+            font: FONT_FAMILY,
+            size: 18,
+            italics: true,
+            color: COLOR_SLATE_600
+          })
+        ]
+      })
+    );
+  }
+
+  // Objetivos y Recomendaciones para el hogar (máx 3) en 2 columnas
+  const goalsParas: Paragraph[] = [
+    new Paragraph({
+      spacing: { before: 0, after: 45 },
+      children: [new TextRun({ text: 'OBJETIVOS DEL TALLER PARA ESTE NIÑO', font: FONT_FAMILY, size: 21, bold: true, color: COLOR_CYAN_800 })]
+    }),
+    ...(report.objetivosTaller || []).map(
+      o =>
+        new Paragraph({
+          spacing: { before: 10, after: 35, line: 240 },
+          indent: { left: 180, hanging: 120 },
+          children: [
+            new TextRun({ text: '• ', font: FONT_FAMILY, size: 20, bold: true, color: COLOR_CYAN_800 }),
+            new TextRun({ text: cleanText(o), font: FONT_FAMILY, size: 20, color: COLOR_SLATE_900 })
+          ]
+        })
+    )
+  ];
+
+  const homeParas: Paragraph[] = [
+    new Paragraph({
+      spacing: { before: 0, after: 45 },
+      children: [new TextRun({ text: 'RECOMENDACIONES PARA EL HOGAR (MÁX. 3)', font: FONT_FAMILY, size: 21, bold: true, color: '065F46' })]
+    }),
+    ...(report.recomendacionesHogar || []).slice(0, 3).map(
+      (r, idx) =>
+        new Paragraph({
+          spacing: { before: 10, after: 35, line: 240 },
+          indent: { left: 200, hanging: 150 },
+          children: [
+            new TextRun({ text: `${idx + 1}. `, font: FONT_FAMILY, size: 20, bold: true, color: '059669' }),
+            new TextRun({ text: cleanText(r), font: FONT_FAMILY, size: 20, color: COLOR_SLATE_900 })
+          ]
+        })
+    )
+  ];
+
+  children.push(
+    new Table({
+      width: { size: compactContentW, type: WidthType.DXA },
+      columnWidths: [5220, 5220],
+      borders: STANDARD_TABLE_BORDERS,
+      rows: [
+        new TableRow({
+          cantSplit: true,
+          children: [
+            new TableCell({
+              width: { size: 5220, type: WidthType.DXA },
+              margins: { top: 70, bottom: 70, left: 110, right: 110 },
+              children: goalsParas
+            }),
+            new TableCell({
+              width: { size: 5220, type: WidthType.DXA },
+              shading: { type: ShadingType.CLEAR, color: 'auto', fill: 'ECFDF5' },
+              margins: { top: 70, bottom: 70, left: 110, right: 110 },
+              children: homeParas
+            })
+          ]
+        })
+      ]
+    })
+  );
+
+  // Firma profesional compacta
+  children.push(
+    new Paragraph({
+      alignment: AlignmentType.RIGHT,
+      spacing: { before: 140, after: 20 },
+      children: [
+        new TextRun({
+          text: cleanText(report.professionalName || 'Aldo Olivares Araya'),
+          font: FONT_FAMILY,
+          size: 21,
+          bold: true,
+          color: COLOR_SLATE_900
+        }),
+        new TextRun({
+          text: `  ·  ${cleanText(report.professionalSpecialty || 'Kinesiología Pediátrica y Psicomotricidad')}  ·  ${cleanText(report.professionalRegistry || 'Registro SIS 515956')}`,
+          font: FONT_FAMILY,
+          size: 19,
+          color: COLOR_SLATE_600
+        })
+      ]
+    })
+  );
+
+  const doc = new Document({
+    styles: {
+      default: {
+        document: {
+          run: {
+            font: FONT_FAMILY,
+            size: BODY_SIZE,
+            color: COLOR_SLATE_900
+          }
+        }
+      }
+    },
+    sections: [
+      {
+        properties: {
+          page: {
+            size: {
+              width: PAGE_WIDTH_TWIPS,
+              height: PAGE_HEIGHT_TWIPS
+            },
+            margin: {
+              top: compactMargin,
+              right: compactMargin,
+              bottom: compactMargin,
+              left: compactMargin,
+              header: 500,
+              footer: 500
+            }
+          }
+        },
+        headers: {
+          default: makeRunningHeader(
+            report.childName,
+            'Informe Breve para Familias · Taller de Psicomotricidad',
+            branding.companyName
+          )
+        },
+        footers: {
+          default: makeRunningFooter(branding)
+        },
+        children
+      }
+    ]
+  });
+
+  return {
+    doc,
+    filename: buildWorkshopFamilyDocxFilename(report.childName, report.reportDate)
+  };
+}
+
+export async function generateWorkshopFamilyReportDocxBytes(
+  report: PsychomotorFamilyReport
+): Promise<{ bytes: Uint8Array; filename: string }> {
+  const { doc, filename } = await buildWorkshopFamilyReportDocxDocument(report);
+  const arrayBuf = await Packer.toArrayBuffer(doc);
+  return { bytes: new Uint8Array(arrayBuf), filename };
+}
+
+export async function downloadWorkshopFamilyReportAsDocx(
+  report: PsychomotorFamilyReport
+): Promise<string> {
+  const { doc, filename } = await buildWorkshopFamilyReportDocxDocument(report);
   const blob = await Packer.toBlob(doc);
   triggerBrowserDownload(blob, filename);
   return filename;
