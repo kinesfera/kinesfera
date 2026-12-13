@@ -269,6 +269,116 @@ export interface SessionAreaOutcome {
   observation?: string;
 }
 
+export type ProgressNoteMode = 'libre' | 'guiada_fases';
+export type SessionAttendanceStatus = 'presente' | 'ausente' | 'justificado';
+
+export type GuidedCircleSitOption = 'si' | 'con_apoyo' | 'no';
+export type GuidedAttentionLevel = 'alta' | 'media' | 'baja';
+export type GuidedInstructionFollow = 'si' | 'a_veces' | 'no';
+export type GuidedPlayModality = 'libre' | 'guiado' | 'estructurado';
+export type GuidedMovementStatus = 'logrado' | 'en_proceso' | 'dificultad';
+export type GuidedSocialPlayRelation = 'solo' | 'en_paralelo' | 'con_otros';
+export type GuidedRepresentationType = 'dibujo' | 'construccion' | 'modelado' | 'juego_simbolico' | 'verbalizacion';
+export type GuidedElaborationLevel = 'simple' | 'intermedio' | 'complejo';
+export type GuidedRelaxationResult = 'logro' | 'con_ayuda' | 'no_logro';
+export type GuidedTidyParticipation = 'activa' | 'con_ayuda' | 'no_participo';
+
+export interface GuidedPhaseChildObservation {
+  participantId: string;
+  participantName: string;
+  observation: string;
+}
+
+export interface GuidedSessionPhase1Circle {
+  skipped?: boolean;
+  satInCircle?: GuidedCircleSitOption;
+  attentionLevel?: GuidedAttentionLevel;
+  attentionDuration?: string;
+  followedInstructions?: GuidedInstructionFollow;
+  communicationModes?: Array<'verbal' | 'gestos' | 'escucha_a_otros'>;
+  observation?: string;
+  childObservations?: GuidedPhaseChildObservation[];
+}
+
+export interface GuidedSessionPhase2Play {
+  skipped?: boolean;
+  modalities?: GuidedPlayModality[];
+  playAndMaterials?: string;
+  movementStatus?: GuidedMovementStatus;
+  movementDetails?: string;
+  socialRelation?: GuidedSocialPlayRelation;
+  metSessionGoals?: SessionPerformanceRating;
+  workedAndResponse?: string;
+  emotionalRegulation?: string;
+  frustrationTolerance?: 'adecuada' | 'en_proceso' | 'requiere_apoyo';
+  activityTransitions?: 'fluida' | 'con_anticipacion' | 'con_dificultad';
+  supportNeeded?: 'minimo' | 'moderado' | 'constante';
+  observation?: string;
+  childObservations?: GuidedPhaseChildObservation[];
+}
+
+export interface GuidedSessionPhase3Representation {
+  skipped?: boolean;
+  representationTypes?: GuidedRepresentationType[];
+  couldExpressPlay?: 'si' | 'con_apoyo' | 'no';
+  elaborationLevel?: GuidedElaborationLevel;
+  observation?: string;
+  childObservations?: GuidedPhaseChildObservation[];
+}
+
+export interface GuidedSessionPhase4Relaxation {
+  skipped?: boolean;
+  acceptedActivity?: GuidedRelaxationResult;
+  calmDuration?: string;
+  corporalEmotionalResponse?: string;
+  observation?: string;
+  childObservations?: GuidedPhaseChildObservation[];
+}
+
+export interface GuidedSessionPhase5TidyUp {
+  skipped?: boolean;
+  participation?: GuidedTidyParticipation;
+  followedTidyInstruction?: 'si' | 'con_apoyo' | 'no';
+  cooperationAndTransition?: string;
+  observation?: string;
+  childObservations?: GuidedPhaseChildObservation[];
+}
+
+export type GuidedClosingAreaKey =
+  | 'movimiento'
+  | 'posturaYTono'
+  | 'relacionConObjetos'
+  | 'espacioYTiempo'
+  | 'relacionConElOtro'
+  | 'lenguajeYComunicacion'
+  | 'seguimientoDeInstrucciones';
+
+export interface GuidedSessionClosing {
+  areaPerformance: Record<GuidedClosingAreaKey, SessionPerformanceRating>;
+  areaNotes?: Partial<Record<GuidedClosingAreaKey, string>>;
+  highlightedAchievements: string;
+  difficulties: string;
+  nextSessionSuggestion: string;
+  editableSummary: string;
+}
+
+export interface GuidedSessionData {
+  targetType: 'paciente' | 'taller';
+  groupId?: string;
+  groupName?: string;
+  sessionNumber: number;
+  attendanceStatus?: SessionAttendanceStatus;
+  selectedObjectives: string[];
+  phase1Circle: GuidedSessionPhase1Circle;
+  phase2Play: GuidedSessionPhase2Play;
+  phase3Representation: GuidedSessionPhase3Representation;
+  phase4Relaxation: GuidedSessionPhase4Relaxation;
+  phase5TidyUp: GuidedSessionPhase5TidyUp;
+  closing: GuidedSessionClosing;
+  suggestedInstructionGoalAccepted?: boolean;
+  draftUpdatedAt?: string;
+}
+
 export interface ProgressNote {
   id: string;
   patientId: string;
@@ -278,6 +388,9 @@ export interface ProgressNote {
   amount?: number;
   paymentDate?: string;
   sessionNumber?: number;
+  attendanceStatus?: SessionAttendanceStatus;
+  mode?: ProgressNoteMode; // undefined o 'libre' en notas antiguas; 'guiada_fases' en las nuevas guiadas
+  guidedSession?: GuidedSessionData;
   notes: string;
   professionalName?: string;
   createdAt?: string;
@@ -1412,6 +1525,9 @@ export interface PsychomotorWorkshopSession {
   sessionNumber: number;
   date: string;
   topicOrActivity: string; // tema o actividad planificada
+  mode?: ProgressNoteMode;
+  workedGoals?: string[];
+  guidedSession?: GuidedSessionData;
   generalNotes?: string;
   participants: SessionParticipantRecord[];
   createdAt: string;
@@ -1581,4 +1697,156 @@ export interface AdaptiveWeeklyPlanRecord {
   kinesiologistNotes: string;
   whatsappFormattedMessage: string;
   updatedAt?: string;
+}
+
+// ============================================================================
+// GENERADOR DE CUENTOS PARA RELAJACIÓN (FASE 4 DE PSICOMOTRICIDAD)
+// ============================================================================
+
+export type RelaxationStoryScope = 'individual' | 'grupal';
+export type RelaxationStoryDuration = 'corto' | 'medio';
+export type RelaxationStoryLanguageLevel = 'inicial' | 'simple' | 'expresivo';
+
+export interface RelaxationStoryRecord {
+  id: string;
+  userId: string;
+  scope: RelaxationStoryScope;
+  patientId?: string;
+  groupId?: string;
+  targetLabel: string;
+  sourceSessionId?: string;
+  sourceSessionDate?: string;
+  customTopicUsed?: string;
+  characterMode: 'ficticio' | 'primer_nombre';
+  characterDisplayName: string;
+  ageReferenceText: string;
+  duration: RelaxationStoryDuration;
+  languageLevel: RelaxationStoryLanguageLevel;
+  readAloudMode: boolean;
+  title: string;
+  storyText: string;
+  wordCount: number;
+  breathingClosingCue?: string;
+  createdDate: string; // YYYY-MM-DD
+  createdAt: string;
+  updatedAt: string;
+}
+
+// ============================================================================
+// PLANIFICACIÓN MENSUAL AUTOMÁTICA DE CONTENIDOS (MARKETING CON BÚSQUEDA WEB)
+// ============================================================================
+
+export interface AutoMonthlyContentPiece {
+  id: string;
+  weekLabel?: string;
+  dayAndChannel?: string;
+  channel?: string;
+  title: string;
+  objective: string;
+  format: string;
+  suggestedText: string;
+  audience: string;
+  basedOnSource?: string;
+  backingMetric?: string;
+  status?: 'Planificado' | 'Editado' | 'Publicado';
+}
+
+export interface AutoMonthlyWebSource {
+  title: string;
+  url: string;
+}
+
+export interface AutoMonthlyContentPlan {
+  id: string; // e.g. "2026-12"
+  userId: string;
+  monthKey: string; // YYYY-MM
+  monthLabel: string;
+  generatedDate: string; // YYYY-MM-DD
+  generationMode: 'automatico' | 'regenerado';
+  monthSummary: string;
+  seasonalAndTrendInsights: { insight: string; sourceHint?: string }[];
+  competitorGapAnalysis: { observation: string; kinesferaDifferentiator: string }[];
+  weeklyCalendar: AutoMonthlyContentPiece[];
+  educationalFamilyThemes: AutoMonthlyContentPiece[];
+  seasonalWorkshopIdeas: AutoMonthlyContentPiece[];
+  videoReelIdeas: AutoMonthlyContentPiece[];
+  acquisitionMessages: AutoMonthlyContentPiece[];
+  anonymousAchievementPosts: AutoMonthlyContentPiece[];
+  webSources: AutoMonthlyWebSource[];
+  libraryDocsUsed: string[];
+  priorMonthsAvoided: string[];
+  customNotes?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+// ============================================================================
+// REUNIONES CON LA ESCUELA (ACTA, COMPROMISOS E INFORMES PRIVADOS)
+// ============================================================================
+
+export type SchoolCommitmentResponsible = 'escuela' | 'familia' | 'kinesiólogo';
+export type SchoolCommitmentStatus = 'pendiente' | 'en_proceso' | 'cumplido';
+
+export interface SchoolMeetingParticipant {
+  id: string;
+  name: string;
+  role: string;
+  rut: string;
+  phone: string;
+  signatureDataUrl?: string;
+}
+
+export interface SchoolMeetingCommitment {
+  id: string;
+  description: string;
+  responsible: SchoolCommitmentResponsible;
+  dueDate: string; // YYYY-MM-DD
+  status: SchoolCommitmentStatus;
+}
+
+export interface SchoolMeetingMotives {
+  sensoryProfileDelivery: boolean;
+  classroomApproachStrategies: boolean;
+  schoolInclusionStrategies: boolean;
+  otherMotiveChecked: boolean;
+  otherMotiveText: string;
+}
+
+export interface SchoolGuardianAuthorization {
+  authorized: boolean;
+  authorizedBy: string;
+  relationship: string;
+  authorizationDate: string;
+  scopeNote?: string;
+}
+
+export interface SchoolSuggestedStrategyItem {
+  strategyText: string;
+  sourceCitation: string;
+}
+
+export interface SchoolMeetingRecord {
+  id: string;
+  userId: string;
+  patientId: string;
+  patientName: string;
+  schoolName: string;
+  meetingDate: string; // YYYY-MM-DD
+  participants: SchoolMeetingParticipant[];
+  signedActaAttachmentDataUrl?: string;
+  signedActaAttachmentName?: string;
+  motives: SchoolMeetingMotives;
+  problemDescription: string;
+  schoolStrengths: string;
+  teacherStrategiesUsed: string;
+  agreements: string[];
+  commitments: SchoolMeetingCommitment[];
+  includeInFamilyReport: boolean;
+  guardianAuthorization: SchoolGuardianAuthorization;
+  generatedReportText?: string;
+  generatedReportDate?: string;
+  generatedFollowUpReportText?: string;
+  suggestedStrategiesUsed?: SchoolSuggestedStrategyItem[];
+  createdAt: string;
+  updatedAt: string;
 }

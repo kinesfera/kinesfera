@@ -2,17 +2,27 @@ import React, { useState } from 'react';
 import {
   AdaptiveWeeklyPlanRecord,
   ClinicalEvaluations,
+  ComprehensiveReport,
   PatientAnamnesis,
   PaymentMethod,
   ProgressNote,
+  ProgressNoteMode,
+  RelaxationStoryRecord,
   SessionAreaOutcome,
   SessionPerformanceRating,
   User
 } from '../types';
 import { WeeklyHomePracticeModal } from './WeeklyHomePracticeModal';
+import { GuidedSessionWizard, GuidedSessionSubmitPayload } from './GuidedSessionWizard';
+import { RelaxationStoryModal } from './RelaxationStoryModal';
 import { CompanyDocumentHeader } from './CompanyDocumentHeader';
-import { formatDateDMY } from '../utils/ageHelper';
+import { calculatePatientAge, formatDateDMY } from '../utils/ageHelper';
 import { CLINICAL_WORK_AREAS } from '../utils/adaptiveWeeklyPlanHelper';
+import {
+  buildAreaOutcomesFromGuidedClosing,
+  collectSelectableObjectivesForPatient,
+  sanitizeGuidedText
+} from '../utils/guidedSessionHelper';
 import { 
   Calendar, 
   CreditCard, 
@@ -31,7 +41,8 @@ import {
   FileSpreadsheet,
   Phone,
   Send,
-  Smartphone
+  Smartphone,
+  BookOpen
 } from 'lucide-react';
 
 interface PatientProgressSheetProps {
@@ -48,6 +59,12 @@ interface PatientProgressSheetProps {
   onAddNewPatient?: () => void;
   anamnesisData?: Record<string, PatientAnamnesis>;
   evaluationsData?: Record<string, ClinicalEvaluations>;
+  comprehensiveReports?: ComprehensiveReport[];
+  relaxationStories?: RelaxationStoryRecord[];
+  onSaveRelaxationStory?: (story: RelaxationStoryRecord) => Promise<void> | void;
+  onDeleteRelaxationStory?: (storyId: string) => Promise<void> | void;
+  onAcceptInstructionGoal?: (patientId: string, goalText: string) => Promise<void> | void;
+  uid?: string;
   clinicianName?: string;
   clinicianSpecialty?: string;
   clinicianInstitution?: string;
@@ -67,15 +84,23 @@ export const PatientProgressSheet: React.FC<PatientProgressSheetProps> = ({
   onAddNewPatient,
   anamnesisData,
   evaluationsData,
+  comprehensiveReports = [],
+  relaxationStories = [],
+  onSaveRelaxationStory,
+  onDeleteRelaxationStory,
+  onAcceptInstructionGoal,
+  uid = '',
   clinicianName,
   clinicianSpecialty,
   clinicianInstitution
 }) => {
   const [searchFilter, setSearchFilter] = useState('');
   const [showAddModal, setShowAddModal] = useState(false);
+  const [noteMode, setNoteMode] = useState<ProgressNoteMode>('guiada_fases');
   const [editingNote, setEditingNote] = useState<ProgressNote | null>(null);
   const [showWeeklyPracticeModal, setShowWeeklyPracticeModal] = useState(false);
   const [selectedNoteIdForPractice, setSelectedNoteIdForPractice] = useState<string | undefined>(undefined);
+  const [showStoryModal, setShowStoryModal] = useState(false);
 
   const handleOpenWeeklyPracticeModal = (noteId?: string) => {
     setSelectedNoteIdForPractice(noteId);
@@ -101,6 +126,13 @@ export const PatientProgressSheet: React.FC<PatientProgressSheetProps> = ({
   const [formSessionObservations, setFormSessionObservations] = useState('');
 
   const currentPatient = patients.find(p => p.id === selectedPatientId) || patients[0];
+  const currentPatientAge = calculatePatientAge(currentPatient?.birthDate);
+  const currentPatientEval = currentPatient && evaluationsData ? evaluationsData[currentPatient.id] : undefined;
+  const selectablePatientObjectives = collectSelectableObjectivesForPatient({
+    evaluations: currentPatientEval,
+    comprehensiveReports,
+    patientId: currentPatient?.id
+  });
 
   // Notes filtered for current user
   const patientNotes = progressNotes.filter(n => n.patientId === currentPatient?.id);
@@ -134,11 +166,14 @@ export const PatientProgressSheet: React.FC<PatientProgressSheetProps> = ({
     ]);
     setFormSessionObservations('');
     setEditingNote(null);
+    // Sugerida por defecto para niños > 2 años; siempre editable a Nota libre
+    setNoteMode(!currentPatientAge.isUnderTwo ? 'guiada_fases' : 'libre');
     setShowAddModal(true);
   };
 
   const handleOpenEditModal = (note: ProgressNote) => {
     setEditingNote(note);
+    setNoteMode(note.mode === 'guiada_fases' && note.guidedSession ? 'guiada_fases' : 'libre');
     setFormDate(note.date);
     setFormPayment(note.paymentMethod);
     setFormPaymentStatus(note.paymentStatus || (note.paymentMethod === 'Pendiente' ? 'Pendiente' : 'Pagado'));
@@ -155,6 +190,69 @@ export const PatientProgressSheet: React.FC<PatientProgressSheetProps> = ({
     );
     setFormSessionObservations(note.sessionObservations || '');
     setShowAddModal(true);
+  };
+
+  const handleGuidedNoteSubmit = (payload: GuidedSessionSubmitPayload, openWeeklyPlanAfter = false) => {
+    if (!currentPatient) return;
+    const areaOutcomes = buildAreaOutcomesFromGuidedClosing(payload.guidedSession.closing);
+    const workedGoals = payload.guidedSession.selectedObjectives.map(sanitizeGuidedText).filter(Boolean);
+    const closingNotes = [
+      payload.guidedSession.closing.highlightedAchievements
+        ? `Logros: ${sanitizeGuidedText(payload.guidedSession.closing.highlightedAchievements)}`
+        : '',
+      payload.guidedSession.closing.difficulties
+        ? `Dificultades: ${sanitizeGuidedText(payload.guidedSession.closing.difficulties)}`
+        : '',
+      payload.guidedSession.closing.nextSessionSuggestion
+        ? `Próxima sesión: ${sanitizeGuidedText(payload.guidedSession.closing.nextSessionSuggestion)}`
+        : ''
+    ]
+      .filter(Boolean)
+      .join(' · ');
+
+    if (editingNote) {
+      onUpdateProgressNote({
+        ...editingNote,
+        date: payload.date,
+        sessionNumber: payload.guidedSession.sessionNumber,
+        attendanceStatus: payload.guidedSession.attendanceStatus || 'presente',
+        mode: 'guiada_fases',
+        guidedSession: payload.guidedSession,
+        paymentMethod: payload.paymentMethod || editingNote.paymentMethod,
+        paymentStatus: payload.paymentStatus || editingNote.paymentStatus,
+        amount: typeof payload.paymentAmount === 'number' ? payload.paymentAmount : editingNote.amount,
+        paymentDate: payload.paymentDate || payload.date,
+        notes: payload.summaryText,
+        workedGoals,
+        areaOutcomes,
+        sessionObservations: closingNotes || undefined
+      });
+      const editedId = editingNote.id;
+      setShowAddModal(false);
+      setEditingNote(null);
+      if (openWeeklyPlanAfter) handleOpenWeeklyPracticeModal(editedId);
+    } else {
+      onAddProgressNote({
+        patientId: currentPatient.id,
+        date: payload.date,
+        sessionNumber: payload.guidedSession.sessionNumber,
+        attendanceStatus: payload.guidedSession.attendanceStatus || 'presente',
+        mode: 'guiada_fases',
+        guidedSession: payload.guidedSession,
+        paymentMethod: payload.paymentMethod || 'Efectivo',
+        paymentStatus: payload.paymentStatus || 'Pagado',
+        amount: typeof payload.paymentAmount === 'number' ? payload.paymentAmount : 25000,
+        paymentDate: payload.paymentDate || payload.date,
+        notes: payload.summaryText,
+        professionalName: clinicianName || 'Klgo/a. Profesional Tratante',
+        workedGoals,
+        areaOutcomes,
+        sessionObservations: closingNotes || undefined
+      });
+      setShowAddModal(false);
+      setEditingNote(null);
+      if (openWeeklyPlanAfter) handleOpenWeeklyPracticeModal(undefined);
+    }
   };
 
   const toggleAreaOutcome = (areaName: string) => {
@@ -413,6 +511,19 @@ export const PatientProgressSheet: React.FC<PatientProgressSheetProps> = ({
             <span>📲 Pauta Semanal (WhatsApp / PDF)</span>
           </button>
 
+          {/* Button: Generar cuento para la próxima sesión */}
+          {currentPatient && onSaveRelaxationStory && (
+            <button
+              type="button"
+              onClick={() => setShowStoryModal(true)}
+              className="flex items-center gap-1.5 px-3.5 py-1.5 bg-cyan-700 hover:bg-cyan-600 text-white text-xs font-bold rounded-lg shadow-xs transition-colors cursor-pointer"
+              title="Generar cuento tranquilo para la fase de relajación de la próxima sesión"
+            >
+              <BookOpen className="w-4 h-4 text-cyan-100" />
+              <span>Generar cuento para la próxima sesión</span>
+            </button>
+          )}
+
           <button
             onClick={handleOpenAddModal}
             className="flex items-center gap-1.5 px-4 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold rounded-lg shadow-xs transition-colors cursor-pointer"
@@ -596,6 +707,19 @@ export const PatientProgressSheet: React.FC<PatientProgressSheetProps> = ({
 
                   {/* NOTAS DE PROGRESO Column (Rich narrative text + closing outcomes) */}
                   <td className="py-4 px-5 text-slate-800 leading-relaxed align-top font-normal font-sans space-y-2">
+                    {note.mode === 'guiada_fases' && note.guidedSession && (
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-indigo-800 font-semibold">
+                        <span>Nota guiada por fases</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="tabular-nums">Sesión #{note.guidedSession.sessionNumber}</span>
+                        {note.attendanceStatus && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span>Asistencia: {note.attendanceStatus}</span>
+                          </>
+                        )}
+                      </div>
+                    )}
                     <p className="whitespace-pre-line text-xs sm:text-[13px] leading-6">
                       {note.notes}
                     </p>
@@ -717,9 +841,9 @@ export const PatientProgressSheet: React.FC<PatientProgressSheetProps> = ({
       {/* Add / Edit Progress Note Modal */}
       {showAddModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs">
-          <div className="bg-white border border-slate-200 rounded-2xl shadow-2xl max-w-2xl w-full p-6 space-y-5 animate-in zoom-in-95 duration-150 max-h-[92vh] overflow-y-auto">
+          <div className="bg-white border border-slate-200 rounded-2xl shadow-2xl max-w-3xl w-full p-6 space-y-4 animate-in zoom-in-95 duration-150 max-h-[92vh] overflow-y-auto">
             
-            <div className="border-b border-slate-100 pb-3 flex items-center justify-between">
+            <div className="border-b border-slate-100 pb-3 flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
                   <ClipboardList className="w-4 h-4 text-indigo-600" />
@@ -727,16 +851,78 @@ export const PatientProgressSheet: React.FC<PatientProgressSheetProps> = ({
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
                   Usuario: <strong>{currentPatient?.firstName} {currentPatient?.lastName}</strong> ({currentPatient?.rut})
+                  {currentPatientAge.ageText ? ` · ${currentPatientAge.ageText}` : ''}
                 </p>
               </div>
               <button
                 onClick={() => setShowAddModal(false)}
-                className="text-slate-400 hover:text-slate-700 p-1 rounded-lg"
+                className="text-slate-400 hover:text-slate-700 p-1 rounded-lg cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
+            {/* Selector de modo: Nota guiada por fases vs Nota libre */}
+            {(!editingNote || editingNote.mode === 'guiada_fases') && (
+              <div className="flex flex-wrap items-center justify-between gap-2 p-2 bg-slate-100 rounded-xl">
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setNoteMode('guiada_fases')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                      noteMode === 'guiada_fases'
+                        ? 'bg-white text-indigo-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Nota guiada por fases {!currentPatientAge.isUnderTwo ? '(Sugerida > 2 años)' : ''}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setNoteMode('libre')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                      noteMode === 'libre'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Nota libre {currentPatientAge.isUnderTwo ? '(Sugerida < 2 años)' : ''}
+                  </button>
+                </div>
+                <span className="text-[11px] text-slate-500 pr-2">
+                  Las notas antiguas mantienen su formato original.
+                </span>
+              </div>
+            )}
+
+            {noteMode === 'guiada_fases' && currentPatient ? (
+              <GuidedSessionWizard
+                uid={uid}
+                targetType="paciente"
+                targetId={currentPatient.id}
+                subjectName={`${currentPatient.firstName} ${currentPatient.lastName}`.trim()}
+                subjectMeta={currentPatientAge.ageText || undefined}
+                isUnderTwo={currentPatientAge.isUnderTwo}
+                initialDate={formDate}
+                defaultSessionNumber={editingNote?.sessionNumber || patientNotes.length + 1}
+                availableObjectives={selectablePatientObjectives}
+                existingGuidedSession={editingNote?.guidedSession || null}
+                initialPaymentMethod={formPayment}
+                initialPaymentStatus={formPaymentStatus}
+                initialPaymentAmount={formPaymentAmount}
+                initialPaymentDate={formPaymentDate}
+                previousPatientNotes={patientNotes.filter(n => n.id !== editingNote?.id)}
+                preparedStories={relaxationStories.filter(s => s.scope === 'individual' && s.patientId === currentPatient.id)}
+                onAcceptInstructionGoal={
+                  onAcceptInstructionGoal
+                    ? (goalText) => onAcceptInstructionGoal(currentPatient.id, goalText)
+                    : undefined
+                }
+                onCancel={() => setShowAddModal(false)}
+                onSubmit={handleGuidedNoteSubmit}
+                isEditing={Boolean(editingNote)}
+              />
+            ) : (
             <form onSubmit={handleSubmit} className="space-y-4 text-xs">
               
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -1068,6 +1254,7 @@ export const PatientProgressSheet: React.FC<PatientProgressSheetProps> = ({
               </div>
 
             </form>
+            )}
 
           </div>
         </div>
@@ -1091,6 +1278,18 @@ export const PatientProgressSheet: React.FC<PatientProgressSheetProps> = ({
             setShowWeeklyPracticeModal(false);
             setSelectedNoteIdForPractice(undefined);
           }}
+        />
+      )}
+
+      {showStoryModal && currentPatient && onSaveRelaxationStory && (
+        <RelaxationStoryModal
+          scope="individual"
+          patient={currentPatient}
+          patientNotes={patientNotes}
+          savedStories={relaxationStories.filter(s => s.scope === 'individual' && s.patientId === currentPatient.id)}
+          onSaveStory={onSaveRelaxationStory}
+          onDeleteStory={onDeleteRelaxationStory}
+          onClose={() => setShowStoryModal(false)}
         />
       )}
 

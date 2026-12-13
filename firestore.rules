@@ -138,6 +138,24 @@ service cloud.firestore {
         allow list: if isOwner(userId);
         allow get, write: if isOwner(userId) && isValidId(planId);
       }
+
+      // Cuentos para Fase 4 (Relajación) con IA
+      match /relaxationStories/{storyId} {
+        allow list: if isOwner(userId);
+        allow get, write: if isOwner(userId) && isValidId(storyId);
+      }
+
+      // Planificación Mensual Automática de Marketing (con búsqueda web y trazabilidad)
+      match /monthlyContentPlans/{planId} {
+        allow list: if isOwner(userId);
+        allow get, write: if isOwner(userId) && isValidId(planId);
+      }
+
+      // Actas e Informes de Reuniones con la Escuela (privado por defecto)
+      match /schoolMeetings/{meetingId} {
+        allow list: if isOwner(userId);
+        allow get, write: if isOwner(userId) && isValidId(meetingId);
+      }
     }
   }
 }

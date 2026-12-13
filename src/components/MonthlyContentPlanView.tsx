@@ -3,9 +3,11 @@ import {
   MonthlyContentPlan, 
   ContentPlanPost, 
   ContentFormat, 
-  ContentCategoryType 
+  ContentCategoryType,
+  AutoMonthlyContentPlan
 } from '../types';
 import { AnonymizedClinicalMarketingInsights } from '../utils/clinicalMarketingInsightsHelper';
+import { AutoMonthlyMarketingPanel } from './AutoMonthlyMarketingPanel';
 import { 
   ALL_MONTHLY_PLANS, 
   PLAN_MES_NOVIEMBRE 
@@ -44,9 +46,15 @@ import {
 interface MonthlyContentPlanViewProps {
   onSelectInquiryChannel?: () => void;
   clinicalInsights?: AnonymizedClinicalMarketingInsights;
+  autoMonthlyPlans?: AutoMonthlyContentPlan[];
+  onSaveAutoMonthlyPlan?: (plan: AutoMonthlyContentPlan) => Promise<void> | void;
 }
 
-export const MonthlyContentPlanView: React.FC<MonthlyContentPlanViewProps> = ({ clinicalInsights }) => {
+export const MonthlyContentPlanView: React.FC<MonthlyContentPlanViewProps> = ({
+  clinicalInsights,
+  autoMonthlyPlans = [],
+  onSaveAutoMonthlyPlan
+}) => {
   // 1. Month Selector: Default to November 2026 (Active Month requested by user)
   const [selectedMonthId, setSelectedMonthId] = useState<string>(PLAN_MES_NOVIEMBRE.id);
 
@@ -259,6 +267,13 @@ export const MonthlyContentPlanView: React.FC<MonthlyContentPlanViewProps> = ({ 
 
   return (
     <div className="space-y-6 animate-in fade-in">
+      {clinicalInsights && onSaveAutoMonthlyPlan && (
+        <AutoMonthlyMarketingPanel
+          clinicalInsights={clinicalInsights}
+          savedPlans={autoMonthlyPlans}
+          onSavePlan={onSaveAutoMonthlyPlan}
+        />
+      )}
       
       {/* ===================================================================== */}
       {/* TOP HEADER: PLAN DE CONTENIDOS Y CONTEXTO MENSUAL                     */}

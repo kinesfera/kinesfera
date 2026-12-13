@@ -156,6 +156,9 @@
         "paymentAmount": { "type": "number", "description": "Session payment amount" },
         "paymentDate": { "type": "string", "description": "Payment date" },
         "sessionNumber": { "type": "number", "description": "Sequential session number" },
+        "attendanceStatus": { "type": "string", "description": "Session attendance status (presente, ausente, justificado)" },
+        "mode": { "type": "string", "description": "Note entry mode (libre or guiada_fases)" },
+        "guidedSession": { "type": "object", "description": "Optional structured 5-phase guided psychomotor session payload" },
         "workedGoals": { "type": "array", "description": "Clinical goals worked during this session" },
         "areaOutcomes": { "type": "array", "description": "Per-area performance rating (Mejoró / Se mantuvo / Retrocedió)" },
         "sessionObservations": { "type": "string", "description": "Closing clinical observations for weekly home plan adaptation" },
@@ -332,6 +335,57 @@
         "updatedAt": { "type": "string", "description": "Last updated timestamp" }
       },
       "required": ["id", "userId", "groupId", "participantId", "reportDate"]
+    },
+    "RelaxationStory": {
+      "title": "RelaxationStory",
+      "description": "AI-generated calm psychomotricity Phase 4 relaxation story linked to patient or workshop group without exposing clinical PII",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Story ID" },
+        "userId": { "type": "string", "description": "Owner clinician UID" },
+        "scope": { "type": "string", "description": "individual or grupal" },
+        "patientId": { "type": "string", "description": "Patient ID if individual" },
+        "groupId": { "type": "string", "description": "Workshop group ID if grupal" },
+        "title": { "type": "string", "description": "Story title" },
+        "storyText": { "type": "string", "description": "Editable calm story text (300-500 words)" },
+        "createdDate": { "type": "string", "description": "Creation date (YYYY-MM-DD)" },
+        "updatedAt": { "type": "string", "description": "Last updated timestamp" }
+      },
+      "required": ["id", "userId", "scope", "title", "storyText", "createdDate"]
+    },
+    "AutoMonthlyContentPlan": {
+      "title": "AutoMonthlyContentPlan",
+      "description": "Automatic monthly marketing plan generated from anonymized clinic insights, live web search with cited URLs, and library business docs",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Month key ID (YYYY-MM)" },
+        "userId": { "type": "string", "description": "Owner clinician UID" },
+        "monthKey": { "type": "string", "description": "Month key YYYY-MM" },
+        "monthLabel": { "type": "string", "description": "Spanish month and year label" },
+        "generatedDate": { "type": "string", "description": "Generation date YYYY-MM-DD" },
+        "weeklyCalendar": { "type": "array", "description": "Weekly editable marketing content pieces" },
+        "webSources": { "type": "array", "description": "Cited web source URLs and titles from Google Search grounding" },
+        "updatedAt": { "type": "string", "description": "Last updated timestamp" }
+      },
+      "required": ["id", "userId", "monthKey", "generatedDate"]
+    },
+    "SchoolMeeting": {
+      "title": "SchoolMeeting",
+      "description": "Private school meeting record (Acta de Reuniones con Escuela), participants, agreements, tracked commitments, guardian authorization, and reports",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "School meeting ID" },
+        "userId": { "type": "string", "description": "Owner clinician UID" },
+        "patientId": { "type": "string", "description": "Patient ID" },
+        "schoolName": { "type": "string", "description": "School or preschool name" },
+        "meetingDate": { "type": "string", "description": "Meeting date YYYY-MM-DD" },
+        "participants": { "type": "array", "description": "School and family participants table with signatures" },
+        "commitments": { "type": "array", "description": "Commitments with responsible party, dueDate, and status" },
+        "includeInFamilyReport": { "type": "boolean", "description": "Explicit opt-in flag to include in family reports (default false)" },
+        "guardianAuthorization": { "type": "object", "description": "Required guardian consent before exporting/sharing with school" },
+        "updatedAt": { "type": "string", "description": "Last updated timestamp" }
+      },
+      "required": ["id", "userId", "patientId", "meetingDate"]
     }
   },
   "firestore": {
@@ -386,6 +440,18 @@
     "/users/{userId}/psychomotorFamilyReports/{reportId}": {
       "schema": "PsychomotorFamilyReport",
       "description": "Saved one-page family reports per workshop participant with date"
+    },
+    "/users/{userId}/relaxationStories/{storyId}": {
+      "schema": "RelaxationStory",
+      "description": "AI-generated Phase 4 relaxation stories per patient or workshop group"
+    },
+    "/users/{userId}/monthlyContentPlans/{planId}": {
+      "schema": "AutoMonthlyContentPlan",
+      "description": "Automatic monthly marketing content plans saved per YYYY-MM"
+    },
+    "/users/{userId}/schoolMeetings/{meetingId}": {
+      "schema": "SchoolMeeting",
+      "description": "School coordination meetings, staff participant signatures, commitments, and school reports"
     },
     "/users/{userId}/marketingPlan/{planId}": {
       "schema": "MarketingPlan",

@@ -18,7 +18,10 @@ import {
   ProgressNote, 
   ComprehensiveReport,
   ProgressReportRecord,
-  AdaptiveWeeklyPlanRecord
+  AdaptiveWeeklyPlanRecord,
+  RelaxationStoryRecord,
+  AutoMonthlyContentPlan,
+  SchoolMeetingRecord
 } from '../types';
 import { clinicalStorage } from '../utils/clinicalStorage';
 
@@ -1169,7 +1172,7 @@ export const firebaseClinicalService = {
         id: nid,
         userId,
         paymentStatus: note.paymentStatus || (note.paymentMethod === 'Pendiente' ? 'Pendiente' : 'Pagado'),
-        amount: note.amount || (note.paymentMethod === 'Fonasa' ? 14500 : note.paymentMethod === 'Particular' ? 30000 : 25000),
+        amount: typeof note.amount === 'number' ? note.amount : (note.paymentMethod === 'Fonasa' ? 14500 : note.paymentMethod === 'Particular' ? 30000 : 25000),
         paymentDate: note.paymentDate || note.date,
         updatedAt: new Date().toISOString()
       }), { merge: true });
@@ -1311,6 +1314,9 @@ export const firebaseClinicalService = {
       let psychomotorFamilyReports: any[] = [];
       let progressReports: any[] = [];
       let adaptiveWeeklyPlans: any[] = [];
+      let relaxationStories: any[] = [];
+      let monthlyContentPlans: any[] = [];
+      let schoolMeetings: any[] = [];
       let userProfile: any = null;
 
       if (uid) {
@@ -1333,7 +1339,10 @@ export const firebaseClinicalService = {
           workshopAnamnesisSnap,
           workshopFamilyReportsSnap,
           progressReportsSnap,
-          adaptivePlansSnap
+          adaptivePlansSnap,
+          relaxationStoriesSnap,
+          monthlyContentPlansSnap,
+          schoolMeetingsSnap
         ] = await Promise.all([
           getDoc(doc(db, 'users', uid)),
           getDocs(collection(db, 'users', uid, 'patients')),
@@ -1353,7 +1362,10 @@ export const firebaseClinicalService = {
           getDocs(collection(db, 'users', uid, 'psychomotorAnamnesis')),
           getDocs(collection(db, 'users', uid, 'psychomotorFamilyReports')),
           getDocs(collection(db, 'users', uid, 'progressReports')),
-          getDocs(collection(db, 'users', uid, 'adaptiveWeeklyPlans'))
+          getDocs(collection(db, 'users', uid, 'adaptiveWeeklyPlans')),
+          getDocs(collection(db, 'users', uid, 'relaxationStories')),
+          getDocs(collection(db, 'users', uid, 'monthlyContentPlans')),
+          getDocs(collection(db, 'users', uid, 'schoolMeetings'))
         ]);
 
         if (profileSnap.exists()) userProfile = profileSnap.data();
@@ -1388,6 +1400,9 @@ export const firebaseClinicalService = {
         psychomotorFamilyReports = workshopFamilyReportsSnap.docs.map(d => d.data());
         progressReports = progressReportsSnap.docs.map(d => d.data());
         adaptiveWeeklyPlans = adaptivePlansSnap.docs.map(d => d.data());
+        relaxationStories = relaxationStoriesSnap.docs.map(d => d.data());
+        monthlyContentPlans = monthlyContentPlansSnap.docs.map(d => d.data());
+        schoolMeetings = schoolMeetingsSnap.docs.map(d => d.data());
       }
 
       const backupData = {
@@ -1413,7 +1428,10 @@ export const firebaseClinicalService = {
           psychomotorSessions: psychomotorSessions.length,
           psychomotorEvals: psychomotorEvals.length,
           psychomotorAnamnesis: psychomotorAnamnesis.length,
-          psychomotorFamilyReports: psychomotorFamilyReports.length
+          psychomotorFamilyReports: psychomotorFamilyReports.length,
+          relaxationStories: relaxationStories.length,
+          monthlyContentPlans: monthlyContentPlans.length,
+          schoolMeetings: schoolMeetings.length
         },
         patientsCount: patients.length,
         notesCount: progressNotes.length,
@@ -1435,7 +1453,10 @@ export const firebaseClinicalService = {
         psychomotorSessions,
         psychomotorEvals,
         psychomotorAnamnesis,
-        psychomotorFamilyReports
+        psychomotorFamilyReports,
+        relaxationStories,
+        monthlyContentPlans,
+        schoolMeetings
       };
 
       const jsonStr = JSON.stringify(backupData, null, 2);
@@ -1561,6 +1582,160 @@ export const firebaseClinicalService = {
       }), { merge: true });
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, docPath);
+    }
+  },
+
+  /**
+   * Subscribe to Phase 4 Relaxation Stories
+   */
+  subscribeRelaxationStories(userId: string, onUpdate: (stories: RelaxationStoryRecord[]) => void): Unsubscribe {
+    const colPath = `users/${userId}/relaxationStories`;
+    try {
+      const colRef = collection(db, 'users', userId, 'relaxationStories');
+      return onSnapshot(colRef, (snapshot) => {
+        const items: RelaxationStoryRecord[] = [];
+        snapshot.forEach((d) => {
+          const item = d.data() as RelaxationStoryRecord;
+          items.push({ ...item, id: item.id || d.id });
+        });
+        items.sort((a, b) => new Date(b.createdAt || b.createdDate).getTime() - new Date(a.createdAt || a.createdDate).getTime());
+        onUpdate(items);
+      }, (error) => {
+        handleFirestoreError(error, OperationType.LIST, colPath);
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, colPath);
+      return () => {};
+    }
+  },
+
+  async saveRelaxationStory(userId: string, story: RelaxationStoryRecord): Promise<void> {
+    if (!userId) {
+      reportFirebaseErrorToUI('No se puede guardar el cuento: sesión de Firebase no autenticada.');
+      return;
+    }
+    const sid = sanitizeDocId(story.id, 'story');
+    const docPath = `users/${userId}/relaxationStories/${sid}`;
+    try {
+      const ref = doc(db, 'users', userId, 'relaxationStories', sid);
+      await setDoc(ref, sanitizeForFirestore({
+        ...story,
+        id: sid,
+        userId,
+        updatedAt: new Date().toISOString()
+      }), { merge: true });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, docPath);
+    }
+  },
+
+  async deleteRelaxationStory(userId: string, storyId: string): Promise<void> {
+    if (!userId) return;
+    const sid = sanitizeDocId(storyId, 'story');
+    const docPath = `users/${userId}/relaxationStories/${sid}`;
+    try {
+      await deleteDoc(doc(db, 'users', userId, 'relaxationStories', sid));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, docPath);
+    }
+  },
+
+  /**
+   * Subscribe to Automatic Monthly Marketing Content Plans
+   */
+  subscribeMonthlyContentPlans(userId: string, onUpdate: (plans: AutoMonthlyContentPlan[]) => void): Unsubscribe {
+    const colPath = `users/${userId}/monthlyContentPlans`;
+    try {
+      const colRef = collection(db, 'users', userId, 'monthlyContentPlans');
+      return onSnapshot(colRef, (snapshot) => {
+        const items: AutoMonthlyContentPlan[] = [];
+        snapshot.forEach((d) => {
+          const item = d.data() as AutoMonthlyContentPlan;
+          items.push({ ...item, id: item.id || d.id });
+        });
+        items.sort((a, b) => (b.monthKey || '').localeCompare(a.monthKey || ''));
+        onUpdate(items);
+      }, (error) => {
+        handleFirestoreError(error, OperationType.LIST, colPath);
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, colPath);
+      return () => {};
+    }
+  },
+
+  async saveMonthlyContentPlan(userId: string, plan: AutoMonthlyContentPlan): Promise<void> {
+    if (!userId) {
+      reportFirebaseErrorToUI('No se puede guardar la planificación mensual: sesión de Firebase no autenticada.');
+      return;
+    }
+    const pid = sanitizeDocId(plan.id || plan.monthKey, 'plan');
+    const docPath = `users/${userId}/monthlyContentPlans/${pid}`;
+    try {
+      const ref = doc(db, 'users', userId, 'monthlyContentPlans', pid);
+      await setDoc(ref, sanitizeForFirestore({
+        ...plan,
+        id: pid,
+        userId,
+        updatedAt: new Date().toISOString()
+      }), { merge: true });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, docPath);
+    }
+  },
+
+  /**
+   * Subscribe to School Meetings ("Reuniones con la Escuela")
+   */
+  subscribeSchoolMeetings(userId: string, onUpdate: (meetings: SchoolMeetingRecord[]) => void): Unsubscribe {
+    const colPath = `users/${userId}/schoolMeetings`;
+    try {
+      const colRef = collection(db, 'users', userId, 'schoolMeetings');
+      return onSnapshot(colRef, (snapshot) => {
+        const items: SchoolMeetingRecord[] = [];
+        snapshot.forEach((d) => {
+          const item = d.data() as SchoolMeetingRecord;
+          items.push({ ...item, id: item.id || d.id });
+        });
+        items.sort((a, b) => new Date(b.meetingDate).getTime() - new Date(a.meetingDate).getTime());
+        onUpdate(items);
+      }, (error) => {
+        handleFirestoreError(error, OperationType.LIST, colPath);
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, colPath);
+      return () => {};
+    }
+  },
+
+  async saveSchoolMeeting(userId: string, meeting: SchoolMeetingRecord): Promise<void> {
+    if (!userId) {
+      reportFirebaseErrorToUI('No se puede guardar el acta escolar: sesión de Firebase no autenticada.');
+      return;
+    }
+    const mid = sanitizeDocId(meeting.id, 'sm');
+    const docPath = `users/${userId}/schoolMeetings/${mid}`;
+    try {
+      const ref = doc(db, 'users', userId, 'schoolMeetings', mid);
+      await setDoc(ref, sanitizeForFirestore({
+        ...meeting,
+        id: mid,
+        userId,
+        updatedAt: new Date().toISOString()
+      }), { merge: true });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, docPath);
+    }
+  },
+
+  async deleteSchoolMeeting(userId: string, meetingId: string): Promise<void> {
+    if (!userId) return;
+    const mid = sanitizeDocId(meetingId, 'sm');
+    const docPath = `users/${userId}/schoolMeetings/${mid}`;
+    try {
+      await deleteDoc(doc(db, 'users', userId, 'schoolMeetings', mid));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, docPath);
     }
   }
 };

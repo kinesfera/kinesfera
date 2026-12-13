@@ -16,10 +16,12 @@ import {
   CriticalCommunicationSkills,
   PaymentMethod,
   GenderType,
-  ProgressNote
+  ProgressNote,
+  RelaxationStoryRecord
 } from '../types';
 import { SPMOnlineFormModal } from './SPMOnlineFormModal';
 import { CriticalCommunicationForm } from './CriticalCommunicationForm';
+import { RelaxationStoryModal } from './RelaxationStoryModal';
 import { clinicalStorage } from '../utils/clinicalStorage';
 import { classifySPMTScore, resolveClinicalSPMForDisplay } from '../utils/spmScoringHelper';
 import { generateFamilyObservationRelation } from '../utils/familyObservationRelationHelper';
@@ -64,7 +66,8 @@ import {
   CreditCard,
   PlusCircle,
   Target,
-  ListChecks
+  ListChecks,
+  BookOpen
 } from 'lucide-react';
 import { calculatePatientAge, formatDateDMY } from '../utils/ageHelper';
 import {
@@ -95,6 +98,9 @@ interface PatientEvaluationFormProps {
   onUpdatePatient?: (updatedPatient: User) => void;
   onGenerateReport: (report: ComprehensiveReport) => void;
   progressNotes?: ProgressNote[];
+  relaxationStories?: RelaxationStoryRecord[];
+  onSaveRelaxationStory?: (story: RelaxationStoryRecord) => Promise<void> | void;
+  onDeleteRelaxationStory?: (storyId: string) => Promise<void> | void;
   onOpenProgressReport?: () => void;
   clinicianName?: string;
   clinicianSpecialty?: string;
@@ -114,6 +120,9 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
   onUpdatePatient,
   onGenerateReport,
   progressNotes = [],
+  relaxationStories = [],
+  onSaveRelaxationStory,
+  onDeleteRelaxationStory,
   onOpenProgressReport,
   clinicianName = 'Klgo. Tratante',
   clinicianSpecialty = 'Kinesiología Pediátrica · Neurorehabilitación',
@@ -131,6 +140,7 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
 
   // Active sub-section inside the form
   const [activeSection, setActiveSection] = useState<'anamnesis' | 'hine' | 'cranial' | 'arnaiz' | 'critical_communication' | 'da_fonseca' | 'spm2' | 'cif_plan'>('anamnesis');
+  const [showPatientStoryModal, setShowPatientStoryModal] = useState(false);
   
   const [isCreatingNew, setIsCreatingNew] = useState(patients.length === 0);
   const [showSPMLinkModal, setShowSPMLinkModal] = useState(false);
@@ -2129,16 +2139,28 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
               />
               <span className="text-xs text-slate-600">sesiones (defecto 10)</span>
             </div>
-            {onOpenProgressReport && (
-              <button
-                type="button"
-                onClick={onOpenProgressReport}
-                className="flex items-center gap-1.5 px-4 py-2 bg-cyan-700 hover:bg-cyan-600 text-white text-xs font-bold rounded-xl shadow-xs transition-colors cursor-pointer shrink-0"
-              >
-                <FileText className="w-3.5 h-3.5" />
-                <span>Generar informe de progreso</span>
-              </button>
-            )}
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {onSaveRelaxationStory && currentPatient && (
+                <button
+                  type="button"
+                  onClick={() => setShowPatientStoryModal(true)}
+                  className="flex items-center gap-1.5 px-3.5 py-2 bg-teal-700 hover:bg-teal-600 text-white text-xs font-bold rounded-xl shadow-xs transition-colors cursor-pointer"
+                >
+                  <BookOpen className="w-3.5 h-3.5" />
+                  <span>Generar cuento para la próxima sesión</span>
+                </button>
+              )}
+              {onOpenProgressReport && (
+                <button
+                  type="button"
+                  onClick={onOpenProgressReport}
+                  className="flex items-center gap-1.5 px-4 py-2 bg-cyan-700 hover:bg-cyan-600 text-white text-xs font-bold rounded-xl shadow-xs transition-colors cursor-pointer"
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  <span>Generar informe de progreso</span>
+                </button>
+              )}
+            </div>
           </div>
         );
       })()}
@@ -6153,6 +6175,18 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
         onClose={() => setShowSPMLinkModal(false)}
         onSubmitResults={handleApplySPMOnlineResults}
       />
+
+      {showPatientStoryModal && currentPatient && onSaveRelaxationStory && (
+        <RelaxationStoryModal
+          scope="individual"
+          patient={currentPatient}
+          patientNotes={progressNotes.filter(n => n.patientId === currentPatient.id)}
+          savedStories={relaxationStories.filter(s => s.scope === 'individual' && s.patientId === currentPatient.id)}
+          onSaveStory={onSaveRelaxationStory}
+          onDeleteStory={onDeleteRelaxationStory}
+          onClose={() => setShowPatientStoryModal(false)}
+        />
+      )}
 
     </div>
   );

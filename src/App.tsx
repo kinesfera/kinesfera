@@ -18,7 +18,10 @@ import {
   PsychomotorBriefAnamnesis,
   PsychomotorFamilyReport,
   ProgressReportRecord,
-  AdaptiveWeeklyPlanRecord
+  AdaptiveWeeklyPlanRecord,
+  RelaxationStoryRecord,
+  AutoMonthlyContentPlan,
+  SchoolMeetingRecord
 } from './types';
 import { 
   INITIAL_EXERCISES, 
@@ -89,6 +92,11 @@ export default function App() {
   const [progressReports, setProgressReports] = useState<ProgressReportRecord[]>([]);
   const [adaptiveWeeklyPlans, setAdaptiveWeeklyPlans] = useState<AdaptiveWeeklyPlanRecord[]>([]);
 
+  // Cuentos para Relajación, Planificación Mensual Automática y Reuniones con la Escuela
+  const [relaxationStories, setRelaxationStories] = useState<RelaxationStoryRecord[]>([]);
+  const [autoMonthlyPlans, setAutoMonthlyPlans] = useState<AutoMonthlyContentPlan[]>([]);
+  const [schoolMeetings, setSchoolMeetings] = useState<SchoolMeetingRecord[]>([]);
+
   // Active view & role
   const [currentRole, setCurrentRole] = useState<UserRole>('Profesionales Clínicos');
   const [activeTab, setActiveTab] = useState<'child' | 'clinical' | 'educator' | 'admin'>('clinical');
@@ -147,6 +155,9 @@ export default function App() {
         setWorkshopFamilyReports([]);
         setProgressReports([]);
         setAdaptiveWeeklyPlans([]);
+        setRelaxationStories([]);
+        setAutoMonthlyPlans([]);
+        setSchoolMeetings([]);
         setAuthLoading(false);
       }
     });
@@ -253,6 +264,18 @@ export default function App() {
       setAdaptiveWeeklyPlans(remotePlans);
     });
 
+    const unsubRelaxationStories = firebaseClinicalService.subscribeRelaxationStories(uid, (remoteStories) => {
+      setRelaxationStories(remoteStories);
+    });
+
+    const unsubAutoMonthlyPlans = firebaseClinicalService.subscribeMonthlyContentPlans(uid, (remotePlans) => {
+      setAutoMonthlyPlans(remotePlans);
+    });
+
+    const unsubSchoolMeetings = firebaseClinicalService.subscribeSchoolMeetings(uid, (remoteMeetings) => {
+      setSchoolMeetings(remoteMeetings);
+    });
+
     return () => {
       unsubPatients();
       unsubAnamnesis();
@@ -267,6 +290,9 @@ export default function App() {
       unsubWorkshopFamilyReports();
       unsubProgressReports();
       unsubAdaptivePlans();
+      unsubRelaxationStories();
+      unsubAutoMonthlyPlans();
+      unsubSchoolMeetings();
     };
   }, [firebaseUser?.uid]);
 
@@ -609,6 +635,50 @@ export default function App() {
     });
   };
 
+  const handleSaveRelaxationStory = async (story: RelaxationStoryRecord) => {
+    const uid = ensureReadyForWrite();
+    if (!uid) return;
+    setRelaxationStories(prev => {
+      const filtered = prev.filter(s => s.id !== story.id);
+      return [story, ...filtered];
+    });
+    await firebaseClinicalService.saveRelaxationStory(uid, story);
+  };
+
+  const handleDeleteRelaxationStory = async (storyId: string) => {
+    const uid = ensureReadyForWrite();
+    if (!uid) return;
+    setRelaxationStories(prev => prev.filter(s => s.id !== storyId));
+    await firebaseClinicalService.deleteRelaxationStory(uid, storyId);
+  };
+
+  const handleSaveAutoMonthlyPlan = async (plan: AutoMonthlyContentPlan) => {
+    const uid = ensureReadyForWrite();
+    if (!uid) return;
+    setAutoMonthlyPlans(prev => {
+      const filtered = prev.filter(p => p.id !== plan.id);
+      return [plan, ...filtered];
+    });
+    await firebaseClinicalService.saveMonthlyContentPlan(uid, plan);
+  };
+
+  const handleSaveSchoolMeeting = async (meeting: SchoolMeetingRecord) => {
+    const uid = ensureReadyForWrite();
+    if (!uid) return;
+    setSchoolMeetings(prev => {
+      const filtered = prev.filter(m => m.id !== meeting.id);
+      return [meeting, ...filtered];
+    });
+    await firebaseClinicalService.saveSchoolMeeting(uid, meeting);
+  };
+
+  const handleDeleteSchoolMeeting = async (meetingId: string) => {
+    const uid = ensureReadyForWrite();
+    if (!uid) return;
+    setSchoolMeetings(prev => prev.filter(m => m.id !== meetingId));
+    await firebaseClinicalService.deleteSchoolMeeting(uid, meetingId);
+  };
+
   const handleClearAllPatients = () => {
     // Wipe local state only when explicitly requested
     setUsers(prev => prev.filter(u => u.role !== 'Padre/Niño'));
@@ -745,6 +815,9 @@ export default function App() {
             workshopFamilyReports={workshopFamilyReports}
             progressReports={progressReports}
             adaptiveWeeklyPlans={adaptiveWeeklyPlans}
+            relaxationStories={relaxationStories}
+            autoMonthlyPlans={autoMonthlyPlans}
+            schoolMeetings={schoolMeetings}
             onAssignExercise={handleAssignExercise}
             onCreateReport={handleCreateReport}
             onAddProgressNote={handleAddProgressNote}
@@ -758,6 +831,11 @@ export default function App() {
             onSaveProgressReport={handleSaveProgressReport}
             onDeleteProgressReport={handleDeleteProgressReport}
             onSaveAdaptiveWeeklyPlan={handleSaveAdaptiveWeeklyPlan}
+            onSaveRelaxationStory={handleSaveRelaxationStory}
+            onDeleteRelaxationStory={handleDeleteRelaxationStory}
+            onSaveAutoMonthlyPlan={handleSaveAutoMonthlyPlan}
+            onSaveSchoolMeeting={handleSaveSchoolMeeting}
+            onDeleteSchoolMeeting={handleDeleteSchoolMeeting}
             onClearAllPatients={handleClearAllPatients}
           />
         ) : (
@@ -791,6 +869,9 @@ export default function App() {
                 workshopFamilyReports={workshopFamilyReports}
                 progressReports={progressReports}
                 adaptiveWeeklyPlans={adaptiveWeeklyPlans}
+                relaxationStories={relaxationStories}
+                autoMonthlyPlans={autoMonthlyPlans}
+                schoolMeetings={schoolMeetings}
                 onAssignExercise={handleAssignExercise}
                 onCreateReport={handleCreateReport}
                 onAddProgressNote={handleAddProgressNote}
@@ -804,6 +885,11 @@ export default function App() {
                 onSaveProgressReport={handleSaveProgressReport}
                 onDeleteProgressReport={handleDeleteProgressReport}
                 onSaveAdaptiveWeeklyPlan={handleSaveAdaptiveWeeklyPlan}
+                onSaveRelaxationStory={handleSaveRelaxationStory}
+                onDeleteRelaxationStory={handleDeleteRelaxationStory}
+                onSaveAutoMonthlyPlan={handleSaveAutoMonthlyPlan}
+                onSaveSchoolMeeting={handleSaveSchoolMeeting}
+                onDeleteSchoolMeeting={handleDeleteSchoolMeeting}
                 onClearAllPatients={handleClearAllPatients}
               />
             )}

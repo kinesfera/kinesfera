@@ -15,9 +15,14 @@ import {
   AdaptiveWeeklyPlanRecord,
   PsychomotorWorkshopGroup,
   PsychomotorParticipant,
-  PsychomotorWorkshopSession
+  PsychomotorWorkshopSession,
+  AutoMonthlyContentPlan
 } from '../types';
 import { computeAnonymizedClinicalMarketingInsights } from '../utils/clinicalMarketingInsightsHelper';
+import {
+  generateAutoMonthlyContentPlan,
+  getCurrentMonthKeyAndLabel
+} from '../utils/monthlyAutoPlanHelper';
 import { 
   INITIAL_MONTH1_GOALS, 
   INITIAL_REFERRAL_CONTACTS, 
@@ -68,6 +73,8 @@ interface MarketingBusinessHubProps {
   workshopGroups?: PsychomotorWorkshopGroup[];
   workshopParticipants?: PsychomotorParticipant[];
   workshopSessions?: PsychomotorWorkshopSession[];
+  autoMonthlyPlans?: AutoMonthlyContentPlan[];
+  onSaveAutoMonthlyPlan?: (plan: AutoMonthlyContentPlan) => Promise<void> | void;
 }
 
 export const MarketingBusinessHub: React.FC<MarketingBusinessHubProps> = ({
@@ -79,8 +86,17 @@ export const MarketingBusinessHub: React.FC<MarketingBusinessHubProps> = ({
   adaptiveWeeklyPlans = [],
   workshopGroups = [],
   workshopParticipants = [],
-  workshopSessions = []
+  workshopSessions = [],
+  autoMonthlyPlans = [],
+  onSaveAutoMonthlyPlan
 }) => {
+  const autoPlanAttemptRef = React.useRef<string | null>(null);
+  const currentMonthMeta = useMemo(() => getCurrentMonthKeyAndLabel(), []);
+  const hasCurrentMonthAutoPlan = useMemo(
+    () => autoMonthlyPlans.some(p => p.monthKey === currentMonthMeta.monthKey),
+    [autoMonthlyPlans, currentMonthMeta.monthKey]
+  );
+
   const clinicalInsights = useMemo(
     () =>
       computeAnonymizedClinicalMarketingInsights({
@@ -106,6 +122,27 @@ export const MarketingBusinessHub: React.FC<MarketingBusinessHubProps> = ({
       workshopSessions
     ]
   );
+
+  useEffect(() => {
+    const uid = auth.currentUser?.uid;
+    if (!uid || !onSaveAutoMonthlyPlan || hasCurrentMonthAutoPlan) return;
+    const guardKey = `${uid}_${currentMonthMeta.monthKey}`;
+    if (autoPlanAttemptRef.current === guardKey) return;
+    autoPlanAttemptRef.current = guardKey;
+
+    generateAutoMonthlyContentPlan({
+      userId: uid,
+      targetMonth: currentMonthMeta.monthKey,
+      targetMonthLabel: currentMonthMeta.monthLabel,
+      mode: 'automatico',
+      clinicalInsights,
+      priorPlans: autoMonthlyPlans
+    })
+      .then((plan) => onSaveAutoMonthlyPlan(plan))
+      .catch(() => {
+        // Silencioso si no hay GEMINI_API_KEY o conectividad; el usuario verá el detalle al abrir la subpestaña 8
+      });
+  }, [hasCurrentMonthAutoPlan, currentMonthMeta.monthKey, currentMonthMeta.monthLabel, onSaveAutoMonthlyPlan, clinicalInsights, autoMonthlyPlans]);
 
   // Navigation Sub-tab inside Marketing
   const [activeSection, setActiveSection] = useState<
@@ -356,7 +393,7 @@ Enviar mensaje por WhatsApp para agendar evaluación presencial.`;
               className="px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs shadow-md transition-all flex items-center gap-1.5 cursor-pointer ring-2 ring-amber-300/60"
             >
               <Calendar className="w-4 h-4 text-slate-950" />
-              <span>Plan Contenidos (Noviembre)</span>
+              <span>Plan Mensual ({hasCurrentMonthAutoPlan ? 'IA + Web Listo' : 'IA + Web'})</span>
             </button>
             <button
               onClick={() => setShowAddInquiryModal(true)}
@@ -507,7 +544,7 @@ Enviar mensaje por WhatsApp para agendar evaluación presencial.`;
             <Calendar className="w-3.5 h-3.5 text-amber-600" />
             <span>8. Plan de Contenidos por Mes</span>
             <span className="text-[10px] bg-amber-200 text-slate-950 font-black px-1.5 py-0.5 rounded-full">
-              Noviembre Activo
+              {hasCurrentMonthAutoPlan ? 'IA + Web Listo' : 'IA + Web'}
             </span>
           </button>
         </div>
@@ -1418,7 +1455,11 @@ Enviar mensaje por WhatsApp para agendar evaluación presencial.`;
       {/* SECCIÓN 8: PLAN MENSUAL DE CONTENIDOS CON ANÁLISIS DE DATOS Y NICHO   */}
       {/* ===================================================================== */}
       {activeSection === 'content_plans' && (
-        <MonthlyContentPlanView clinicalInsights={clinicalInsights} />
+        <MonthlyContentPlanView
+          clinicalInsights={clinicalInsights}
+          autoMonthlyPlans={autoMonthlyPlans}
+          onSaveAutoMonthlyPlan={onSaveAutoMonthlyPlan}
+        />
       )}
       {/* MODAL: INGRESAR NUEVA CONSULTA DIGITAL AL CRM                         */}
       {/* ===================================================================== */}

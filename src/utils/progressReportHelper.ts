@@ -22,6 +22,7 @@ import { evaluateCranialMeasurements, formatDecimalES } from './cranialHelper';
 import { evaluateHINE } from './hineHelper';
 import { resolveClinicalSPMForDisplay } from './spmScoringHelper';
 import { getSPMQuestions } from '../data/spmQuestionnaires';
+import { extractGuidedPhaseEvidenceForReport, sanitizeGuidedText } from './guidedSessionHelper';
 
 export function sanitizeFamilyLanguage(text: string): string {
   return (text || '')
@@ -287,7 +288,10 @@ function analyzeGoalsAgainstNotes(
 
     periodNotes.forEach(note => {
       const dateDMY = formatDateDMY(note.date || '');
-      const workedList = note.workedGoals || [];
+      const workedList = [
+        ...(note.workedGoals || []),
+        ...(note.guidedSession?.selectedObjectives || [])
+      ];
       const areaOutcomes = note.areaOutcomes || [];
 
       let explicitGoalHit = false;
@@ -321,13 +325,27 @@ function analyzeGoalsAgainstNotes(
         }
       }
 
-      const bodyNorm = normalizeTextForMatch(`${note.notes || ''} ${note.sessionObservations || ''}`);
+      const gs = note.guidedSession;
+      const guidedBodyText = gs
+        ? [
+            !gs.phase1Circle.skipped ? gs.phase1Circle.observation || '' : '',
+            !gs.phase2Play.skipped ? `${gs.phase2Play.playAndMaterials || ''} ${gs.phase2Play.workedAndResponse || ''} ${gs.phase2Play.observation || ''}` : '',
+            !gs.phase3Representation.skipped ? gs.phase3Representation.observation || '' : '',
+            !gs.phase4Relaxation.skipped ? gs.phase4Relaxation.corporalEmotionalResponse || '' : '',
+            !gs.phase5TidyUp.skipped ? gs.phase5TidyUp.observation || '' : '',
+            gs.closing.highlightedAchievements || '',
+            gs.closing.difficulties || ''
+          ].join(' ')
+        : '';
+
+      const bodyNorm = normalizeTextForMatch(`${note.notes || ''} ${note.sessionObservations || ''} ${guidedBodyText}`);
       const bodyTokenHits = goalTokens.filter(t => bodyNorm.includes(t)).length;
       const bodyHit = goalTokens.length > 0 && (bodyTokenHits >= 2 || (goalTokens.length <= 2 && bodyTokenHits >= 1));
 
       if (explicitGoalHit || matchedOutcome || bodyHit) {
         const rawExcerpt =
           matchedOutcome?.detail ||
+          (gs && !gs.phase2Play.skipped && gs.phase2Play.workedAndResponse?.trim()) ||
           note.sessionObservations?.trim() ||
           note.notes?.trim() ||
           '';
@@ -496,14 +514,62 @@ function detectSessionPatterns(
 
   const allNotesNormalized = normalizeTextForMatch(
     periodNotes
-      .map(
-        n =>
-          `${n.notes || ''} ${n.sessionObservations || ''} ${(n.workedGoals || []).join(' ')} ${(n.areaOutcomes || [])
-            .map(a => `${a.area} ${a.goalWorked || ''} ${a.observation || ''}`)
-            .join(' ')}`
-      )
+      .map(n => {
+        const gs = n.guidedSession;
+        const guidedText = gs
+          ? `${gs.phase2Play?.playAndMaterials || ''} ${gs.phase2Play?.workedAndResponse || ''} ${gs.closing?.highlightedAchievements || ''} ${gs.closing?.difficulties || ''}`
+          : '';
+        return `${n.notes || ''} ${n.sessionObservations || ''} ${guidedText} ${(n.workedGoals || []).join(' ')} ${(n.areaOutcomes || [])
+          .map(a => `${a.area} ${a.goalWorked || ''} ${a.observation || ''}`)
+          .join(' ')}`;
+      })
       .join(' ')
   );
+
+  // Análisis específico por fase de sesión en notas guiadas (solo datos registrados)
+  const guidedNotes = periodNotes.filter(n => n.mode === 'guiada_fases' && n.guidedSession);
+  if (guidedNotes.length > 0) {
+    const p1HighDates = guidedNotes
+      .filter(n => !n.guidedSession!.phase1Circle.skipped && n.guidedSession!.phase1Circle.satInCircle === 'si' && n.guidedSession!.phase1Circle.followedInstructions === 'si')
+      .map(n => formatDateDMY(n.date || ''));
+    if (p1HighDates.length > 0) {
+      sustainedProgress.push(`Fase 1 (Círculo inicial): sentado y seguimiento de instrucciones logrado en ${p1HighDates.slice(-3).join(', ')}.`);
+    }
+
+    const p2Dates = guidedNotes
+      .filter(n => !n.guidedSession!.phase2Play.skipped && (n.guidedSession!.phase2Play.metSessionGoals === 'Mejoró' || n.guidedSession!.phase2Play.movementStatus === 'logrado'))
+      .map(n => formatDateDMY(n.date || ''));
+    if (p2Dates.length > 0) {
+      sustainedProgress.push(`Fase 2 (Juego psicomotriz): logro motor o avance en objetivos registrado en ${p2Dates.slice(-3).join(', ')}.`);
+    }
+
+    const p4CalmDates = guidedNotes
+      .filter(n => !n.guidedSession!.phase4Relaxation.skipped && n.guidedSession!.phase4Relaxation.acceptedActivity === 'logro')
+      .map(n => formatDateDMY(n.date || ''));
+    if (p4CalmDates.length > 0) {
+      sustainedProgress.push(`Fase 4 (Relajación): calma corporal lograda en ${p4CalmDates.slice(-3).join(', ')}.`);
+    }
+
+    const p2RegressDates = guidedNotes
+      .filter(n => !n.guidedSession!.phase2Play.skipped && n.guidedSession!.phase2Play.metSessionGoals === 'Retrocedió')
+      .map(n => formatDateDMY(n.date || ''));
+    if (p2RegressDates.length > 0) {
+      regressions.push(`Fase 2 (Juego): retroceso o mayor dificultad observada el ${p2RegressDates.join(', ')}.`);
+    }
+
+    const phaseCounts = {
+      'Fase 1 (Círculo)': guidedNotes.filter(n => !n.guidedSession!.phase1Circle.skipped).length,
+      'Fase 2 (Juego)': guidedNotes.filter(n => !n.guidedSession!.phase2Play.skipped).length,
+      'Fase 3 (Representación)': guidedNotes.filter(n => !n.guidedSession!.phase3Representation.skipped).length,
+      'Fase 4 (Relajación)': guidedNotes.filter(n => !n.guidedSession!.phase4Relaxation.skipped).length,
+      'Fase 5 (Ordenar la sala)': guidedNotes.filter(n => !n.guidedSession!.phase5TidyUp.skipped).length
+    };
+    Object.entries(phaseCounts).forEach(([label, count]) => {
+      if (count === 0) {
+        unworkedAreas.push(`${label}: No registrada (omitida en las notas guiadas del período).`);
+      }
+    });
+  }
 
   const checkClinicalDomainWorked = (label: string, tokens: string[]) => {
     if (periodNotes.length === 0) {
@@ -624,11 +690,13 @@ export function buildProgressReportDraft(params: {
   const sessionsCompleted = periodNotes.length;
   const totalSessionsAllTime = patientNotesAll.length;
 
-  const notesWithAttendance = periodNotes.filter(n => Boolean((n as unknown as { attendanceStatus?: string }).attendanceStatus));
+  const notesWithAttendance = periodNotes.filter(
+    n => Boolean(n.attendanceStatus || n.guidedSession?.attendanceStatus)
+  );
   let attendancePercent = 0;
   if (notesWithAttendance.length > 0) {
     const attended = notesWithAttendance.filter(
-      n => (n as unknown as { attendanceStatus?: string }).attendanceStatus === 'presente'
+      n => (n.attendanceStatus || n.guidedSession?.attendanceStatus) === 'presente'
     ).length;
     attendancePercent = Math.round((attended / notesWithAttendance.length) * 100);
   } else if (sessionsCompleted > 0) {
@@ -1232,10 +1300,19 @@ export function buildProgressReportDraft(params: {
     }
   }
 
-  // 3. Avances y logros (con ejemplos reales tomados de las notas de sesión)
+  // 3. Avances y logros (con ejemplos reales tomados de las notas de sesión y por fase)
   const achievementExamples: string[] = [];
+  const guidedPhaseConcerns: string[] = [];
   notesSource.forEach(note => {
     const dateDMY = formatDateDMY(note.date || '');
+    const guidedEvidence = extractGuidedPhaseEvidenceForReport(note);
+    guidedEvidence.phaseHighlights.forEach(ph => {
+      achievementExamples.push(`• ${sanitizeGuidedText(ph)}`);
+    });
+    guidedEvidence.phaseConcerns.forEach(pc => {
+      guidedPhaseConcerns.push(`• ${sanitizeGuidedText(pc)}`);
+    });
+
     const improvedOutcomes = (note.areaOutcomes || []).filter(
       o => (o.rating || (o as unknown as { performance?: string }).performance) === 'Mejoró'
     );
@@ -1244,7 +1321,7 @@ export function buildProgressReportDraft(params: {
         .map(o => `${o.area}${o.observation ? ` (${sanitizeFamilyLanguage(o.observation)})` : ''}`)
         .join('; ');
       achievementExamples.push(`• Sesión ${dateDMY}: mejoría en ${desc}.`);
-    } else if (note.notes && note.notes.trim()) {
+    } else if (note.notes && note.notes.trim() && guidedEvidence.phaseHighlights.length === 0) {
       const excerpt = sanitizeFamilyLanguage(note.notes.trim());
       achievementExamples.push(`• Sesión ${dateDMY}: ${excerpt.length > 160 ? `${excerpt.slice(0, 157)}...` : excerpt}`);
     }
@@ -1255,7 +1332,7 @@ export function buildProgressReportDraft(params: {
 
   const logrosText =
     achievementExamples.length > 0
-      ? achievementExamples.slice(0, 6).join('\n')
+      ? Array.from(new Set(achievementExamples)).slice(0, 8).join('\n')
       : 'Sin datos: no se registraron notas de sesión con avances o mediciones comparativas en este período.';
 
   // 6. Aspectos que requieren más trabajo
@@ -1266,6 +1343,7 @@ export function buildProgressReportDraft(params: {
       workNeededItems.push(`• [${g.status}] ${g.goalText}: ${g.whatRemains}`);
     });
   sessionPatterns.regressions.forEach(r => workNeededItems.push(`• Retroceso detectado — ${r}`));
+  guidedPhaseConcerns.forEach(pc => workNeededItems.push(pc));
   sessionPatterns.stagnations.forEach(s => workNeededItems.push(`• Área sin cambios recientes — ${s}`));
   sessionPatterns.unworkedAreas.forEach(u => workNeededItems.push(`• ${u}`));
   rows
@@ -1274,7 +1352,7 @@ export function buildProgressReportDraft(params: {
 
   const aspectosPorTrabajarText =
     workNeededItems.length > 0
-      ? Array.from(new Set(workNeededItems)).slice(0, 8).join('\n')
+      ? Array.from(new Set(workNeededItems)).slice(0, 10).join('\n')
       : notesSource.length === 0 && goalAnalyses.length === 0
       ? 'Sin datos: completar primero los objetivos iniciales y las notas de evolución para identificar prioridades.'
       : 'Los indicadores evaluados se han mantenido estables o en avance según los registros actuales.';
@@ -1306,6 +1384,16 @@ export function buildProgressReportDraft(params: {
   if (missingComparisonAreas.length > 0) {
     planAdjustmentsList.push(
       `Programar reevaluación objetiva pendiente en: ${missingComparisonAreas.map(m => m.domainLabel).join(', ')}.`
+    );
+  }
+  const latestGuidedSuggestionNote = [...notesSource]
+    .reverse()
+    .find(n => n.guidedSession?.closing?.nextSessionSuggestion?.trim());
+  if (latestGuidedSuggestionNote?.guidedSession?.closing?.nextSessionSuggestion) {
+    planAdjustmentsList.push(
+      `Sugerencia clínica registrada en nota guiada (${formatDateDMY(latestGuidedSuggestionNote.date || '')}): ${sanitizeFamilyLanguage(
+        latestGuidedSuggestionNote.guidedSession.closing.nextSessionSuggestion.trim()
+      )}`
     );
   }
   if (effectiveEvaluations?.treatmentPlan) {

@@ -15,7 +15,10 @@ import {
   PsychomotorBriefAnamnesis,
   PsychomotorFamilyReport,
   ProgressReportRecord,
-  AdaptiveWeeklyPlanRecord
+  AdaptiveWeeklyPlanRecord,
+  RelaxationStoryRecord,
+  AutoMonthlyContentPlan,
+  SchoolMeetingRecord
 } from '../types';
 import { PatientProgressSheet } from './PatientProgressSheet';
 import { PatientEvaluationForm } from './PatientEvaluationForm';
@@ -26,9 +29,11 @@ import { NicheTrendsAndIntelligenceHub } from './NicheTrendsAndIntelligenceHub';
 import { LibraryManagementView } from './LibraryManagementView';
 import { SPMEvaluationSection } from './SPMEvaluationSection';
 import { PsychomotorWorkshopsView } from './PsychomotorWorkshopsView';
+import { SchoolMeetingsView } from './SchoolMeetingsView';
 import { clinicalStorage } from '../utils/clinicalStorage';
 import { formatDateDMY } from '../utils/ageHelper';
 import { parseDateSortable } from '../utils/progressReportHelper';
+import { evaluateCommitmentDeadlineStatus } from '../utils/schoolMeetingHelper';
 import { auth } from '../services/firebase';
 import { firebaseClinicalService } from '../services/firebaseClinicalService';
 import { 
@@ -54,7 +59,8 @@ import {
   BookOpen,
   ClipboardCheck,
   Loader2,
-  Activity
+  Activity,
+  School
 } from 'lucide-react';
 
 interface ClinicalPortalViewProps {
@@ -75,6 +81,9 @@ interface ClinicalPortalViewProps {
   workshopFamilyReports?: PsychomotorFamilyReport[];
   progressReports?: ProgressReportRecord[];
   adaptiveWeeklyPlans?: AdaptiveWeeklyPlanRecord[];
+  relaxationStories?: RelaxationStoryRecord[];
+  autoMonthlyPlans?: AutoMonthlyContentPlan[];
+  schoolMeetings?: SchoolMeetingRecord[];
   onAssignExercise: (patientId: string, exerciseId: 'squats' | 'kneeTouch' | 'armsUp') => void;
   onCreateReport: (newReport: Report) => void;
   onAddProgressNote: (note: Omit<ProgressNote, 'id'>) => void;
@@ -88,6 +97,11 @@ interface ClinicalPortalViewProps {
   onSaveProgressReport?: (report: ProgressReportRecord) => void;
   onDeleteProgressReport?: (reportId: string) => void;
   onSaveAdaptiveWeeklyPlan?: (plan: AdaptiveWeeklyPlanRecord) => void;
+  onSaveRelaxationStory?: (story: RelaxationStoryRecord) => Promise<void> | void;
+  onDeleteRelaxationStory?: (storyId: string) => Promise<void> | void;
+  onSaveAutoMonthlyPlan?: (plan: AutoMonthlyContentPlan) => Promise<void> | void;
+  onSaveSchoolMeeting?: (meeting: SchoolMeetingRecord) => Promise<void> | void;
+  onDeleteSchoolMeeting?: (meetingId: string) => Promise<void> | void;
   onClearAllPatients?: () => void;
 }
 
@@ -109,6 +123,9 @@ export const ClinicalPortalView: React.FC<ClinicalPortalViewProps> = ({
   workshopFamilyReports = [],
   progressReports = [],
   adaptiveWeeklyPlans = [],
+  relaxationStories = [],
+  autoMonthlyPlans = [],
+  schoolMeetings = [],
   onAssignExercise,
   onCreateReport,
   onAddProgressNote,
@@ -122,19 +139,14 @@ export const ClinicalPortalView: React.FC<ClinicalPortalViewProps> = ({
   onSaveProgressReport,
   onDeleteProgressReport,
   onSaveAdaptiveWeeklyPlan,
+  onSaveRelaxationStory,
+  onDeleteRelaxationStory,
+  onSaveAutoMonthlyPlan,
+  onSaveSchoolMeeting,
+  onDeleteSchoolMeeting,
   onClearAllPatients
 }) => {
-  // 9 Primary Tabs:
-  // 1) add_patient_eval: Ingreso de usuario, anamnesis y pruebas aplicadas
-  // 2) workshops: Talleres de Psicomotricidad (Grupos, Participantes, Evaluación 7 áreas, Sesiones, Pagos)
-  // 3) comprehensive_report: Informe consolidado con descarga en PDF y Word
-  // 4) progress_report: Informe de Progreso periódico (Antes vs Ahora, línea de tiempo y WhatsApp)
-  // 5) spm_eval: Evaluaciones SPM-2 por rango de edad
-  // 6) library: Biblioteca de documentos y listas de habilidades
-  // 7) progress_sheet: Plantilla de progreso (seguimiento diario y cierre de sesión)
-  // 8) niche_trends: Nutrición de datos de la cohorte & Tendencias del nicho
-  // 9) marketing_growth: Marketing, ventas éticas, metas mes 1, derivadores Copiapó y CRM
-  const [activeSubTab, setActiveSubTab] = useState<'add_patient_eval' | 'workshops' | 'comprehensive_report' | 'progress_report' | 'spm_eval' | 'library' | 'progress_sheet' | 'niche_trends' | 'marketing_growth'>('add_patient_eval');
+  const [activeSubTab, setActiveSubTab] = useState<'add_patient_eval' | 'workshops' | 'comprehensive_report' | 'progress_report' | 'spm_eval' | 'library' | 'progress_sheet' | 'niche_trends' | 'marketing_growth' | 'school_meetings'>('add_patient_eval');
   
   // Clinician customizable profile in localStorage (Starts blank or customized by the clinician)
   const [profName, setProfName] = useState(() => {
@@ -204,6 +216,13 @@ export const ClinicalPortalView: React.FC<ClinicalPortalViewProps> = ({
     ? isPatientDueForProgress(selectedPatient)
     : false;
   const dueProgressUsersCount = patients.filter(isPatientDueForProgress).length;
+  const schoolAlertCommitmentsCount = schoolMeetings.reduce((acc, meeting) => {
+    const alerts = (meeting.commitments || []).filter(c => {
+      const st = evaluateCommitmentDeadlineStatus(c).state;
+      return st === 'vencido' || st === 'proximo_vencer';
+    }).length;
+    return acc + alerts;
+  }, 0);
 
   const handleSaveClinicianProfile = (e: React.FormEvent) => {
     e.preventDefault();
@@ -667,6 +686,28 @@ export const ClinicalPortalView: React.FC<ClinicalPortalViewProps> = ({
             <span>9. Marketing & Ventas</span>
           </button>
 
+          {/* TAB 10: Reuniones con la Escuela (Acta, Compromisos e Informes) */}
+          <button
+            onClick={() => setActiveSubTab('school_meetings')}
+            className={`flex items-center gap-2 px-3.5 py-2.5 text-xs font-bold rounded-xl transition-all cursor-pointer ${
+              activeSubTab === 'school_meetings'
+                ? 'bg-teal-700 text-white shadow-xs ring-2 ring-teal-400/50'
+                : 'text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200'
+            }`}
+          >
+            <School className="w-4 h-4 text-teal-400" />
+            <span>10. Reuniones con la Escuela</span>
+            {schoolAlertCommitmentsCount > 0 ? (
+              <span className="text-[10px] font-black px-1.5 py-0.5 rounded-md bg-rose-500 text-white font-mono">
+                {schoolAlertCommitmentsCount} alerta(s)
+              </span>
+            ) : (
+              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-md bg-teal-200/80 text-teal-950">
+                {schoolMeetings.length}
+              </span>
+            )}
+          </button>
+
         </div>
       </div>
 
@@ -681,6 +722,9 @@ export const ClinicalPortalView: React.FC<ClinicalPortalViewProps> = ({
           anamnesisData={anamnesisData}
           evaluationsData={evaluationsData}
           progressNotes={progressNotes}
+          relaxationStories={relaxationStories}
+          onSaveRelaxationStory={onSaveRelaxationStory}
+          onDeleteRelaxationStory={onDeleteRelaxationStory}
           onSaveAnamnesis={onSaveAnamnesis}
           onSaveEvaluations={onSaveEvaluations}
           onAddNewPatient={onAddNewPatient}
@@ -710,6 +754,9 @@ export const ClinicalPortalView: React.FC<ClinicalPortalViewProps> = ({
           sessions={workshopSessions}
           briefAnamnesisList={workshopAnamnesis}
           familyReports={workshopFamilyReports}
+          relaxationStories={relaxationStories}
+          onSaveRelaxationStory={onSaveRelaxationStory}
+          onDeleteRelaxationStory={onDeleteRelaxationStory}
         />
       )}
 
@@ -891,7 +938,25 @@ export const ClinicalPortalView: React.FC<ClinicalPortalViewProps> = ({
           onAddNewPatient={() => setActiveSubTab('add_patient_eval')}
           anamnesisData={anamnesisData}
           evaluationsData={evaluationsData}
+          comprehensiveReports={comprehensiveReports}
+          uid={auth.currentUser?.uid || clinician.id}
+          onAcceptInstructionGoal={(patientId, goalText) => {
+            const existingEval = evaluationsData[patientId];
+            if (!existingEval) return;
+            const prevGoals = existingEval.interventionGoals || [];
+            if (prevGoals.some(g => g.toLowerCase().includes('siga instrucciones'))) return;
+            onSaveEvaluations(patientId, {
+              ...existingEval,
+              interventionGoals: [...prevGoals, goalText],
+              therapeuticGoalsShortTerm: existingEval.therapeuticGoalsShortTerm?.trim()
+                ? `${existingEval.therapeuticGoalsShortTerm.trim()}\n• ${goalText}`
+                : `• ${goalText}`
+            });
+          }}
           adaptiveWeeklyPlans={adaptiveWeeklyPlans}
+          relaxationStories={relaxationStories}
+          onSaveRelaxationStory={onSaveRelaxationStory}
+          onDeleteRelaxationStory={onDeleteRelaxationStory}
           onSaveAdaptivePlan={onSaveAdaptiveWeeklyPlan}
           onOpenProgressReport={() => setActiveSubTab('progress_report')}
           clinicianName={profName}
@@ -933,6 +998,29 @@ export const ClinicalPortalView: React.FC<ClinicalPortalViewProps> = ({
           workshopGroups={workshopGroups}
           workshopParticipants={workshopParticipants}
           workshopSessions={workshopSessions}
+          autoMonthlyPlans={autoMonthlyPlans}
+          onSaveAutoMonthlyPlan={onSaveAutoMonthlyPlan}
+        />
+      )}
+
+      {/* ========================================================================= */}
+      {/* VISTA 10: Reuniones con la Escuela (Acta, Compromisos e Informes Privados)*/}
+      {/* ========================================================================= */}
+      {activeSubTab === 'school_meetings' && (
+        <SchoolMeetingsView
+          patients={patients}
+          selectedPatientId={selectedPatientId}
+          onSelectPatient={setSelectedPatientId}
+          anamnesisData={anamnesisData}
+          evaluationsData={evaluationsData}
+          progressNotes={progressNotes}
+          comprehensiveReports={comprehensiveReports}
+          schoolMeetings={schoolMeetings}
+          onSaveSchoolMeeting={(m) => onSaveSchoolMeeting?.(m)}
+          onDeleteSchoolMeeting={(id) => onDeleteSchoolMeeting?.(id)}
+          clinicianName={profName || 'Klgo. Profesional Tratante'}
+          clinicianSpecialty={profSpecialty}
+          institution={profInstitution}
         />
       )}
 

@@ -10,6 +10,7 @@ import {
   User
 } from '../types';
 import { calculatePatientAge } from './ageHelper';
+import { GUIDED_CLOSING_AREAS } from './guidedSessionHelper';
 
 export interface AnonymizedGoalMetric {
   goal: string;
@@ -156,6 +157,40 @@ export function computeAnonymizedClinicalMarketingInsights(params: {
     }
   });
 
+  // Agregar también métricas agregadas 100% anónimas de sesiones guiadas de talleres grupales (sin nombres ni childObservations)
+  workshopSessions.forEach(sess => {
+    if (Array.isArray(sess.workedGoals)) {
+      sess.workedGoals.forEach(rawGoal => {
+        const clean = sanitizePublicText(rawGoal);
+        if (!clean) return;
+        const key = clean.toLowerCase();
+        const prev = goalMap.get(key);
+        goalMap.set(key, { label: clean, count: (prev?.count || 0) + 1 });
+      });
+    }
+
+    const closingPerf = sess.guidedSession?.closing?.areaPerformance;
+    if (closingPerf) {
+      GUIDED_CLOSING_AREAS.forEach(areaDef => {
+        const rating = closingPerf[areaDef.key];
+        if (!rating) return;
+        const cleanArea = sanitizePublicText(areaDef.label);
+        const entry = areaMap.get(cleanArea) || { improved: 0, maintained: 0, regressed: 0 };
+        if (rating === 'Mejoró') {
+          entry.improved += 1;
+          improvedCount += 1;
+        } else if (rating === 'Se mantuvo') {
+          entry.maintained += 1;
+          maintainedCount += 1;
+        } else if (rating === 'Retrocedió') {
+          entry.regressed += 1;
+          regressedCount += 1;
+        }
+        areaMap.set(cleanArea, entry);
+      });
+    }
+  });
+
   const totalOutcomes = improvedCount + maintainedCount + regressedCount;
   const improvedPct = totalOutcomes > 0 ? Math.round((improvedCount / totalOutcomes) * 100) : 0;
   const maintainedPct = totalOutcomes > 0 ? Math.round((maintainedCount / totalOutcomes) * 100) : 0;
@@ -210,6 +245,35 @@ export function computeAnonymizedClinicalMarketingInsights(params: {
           });
       }
     });
+  });
+
+  // Agregar actividades exitosas y materiales desde Fase 2 (Juego) de notas guiadas (100% anónimo, sin nombres ni observaciones individuales)
+  const recordGuidedPlayAct = (playAndMaterials?: string, modalities?: string[], metGoals?: string) => {
+    const cleanAct = sanitizePublicText(playAndMaterials || '');
+    if (!cleanAct || cleanAct.length < 4) return;
+    const modLabel = modalities && modalities.length > 0 ? ` (${modalities.join('/')})` : '';
+    const title = `Propuesta psicomotriz${modLabel}: ${cleanAct.length > 70 ? `${cleanAct.slice(0, 67)}...` : cleanAct}`;
+    const key = title.toLowerCase();
+    const existing = actMap.get(key);
+    actMap.set(key, {
+      title,
+      materials: cleanAct,
+      count: (existing?.count || 0) + 1,
+      adaptationStatus: metGoals || existing?.adaptationStatus
+    });
+  };
+
+  progressNotes.forEach(note => {
+    const p2 = note.guidedSession?.phase2Play;
+    if (p2 && !p2.skipped) {
+      recordGuidedPlayAct(p2.playAndMaterials, p2.modalities, p2.metSessionGoals);
+    }
+  });
+  workshopSessions.forEach(sess => {
+    const p2 = sess.guidedSession?.phase2Play;
+    if (p2 && !p2.skipped) {
+      recordGuidedPlayAct(p2.playAndMaterials, p2.modalities, p2.metSessionGoals);
+    }
   });
 
   const topAdaptiveActivities = Array.from(actMap.values())

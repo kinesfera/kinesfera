@@ -11,7 +11,9 @@ import {
   AttendanceStatus,
   PsychomotorEvaluationAreaScore,
   PsychomotorBriefAnamnesis,
-  PsychomotorFamilyReport
+  PsychomotorFamilyReport,
+  ProgressNoteMode,
+  RelaxationStoryRecord
 } from '../types';
 import { 
   psychomotorWorkshopService, 
@@ -23,8 +25,14 @@ import {
   openPrintableParticipantReport,
   shouldAddInstructionGoalFromAnamnesis
 } from '../utils/psychomotorReportHelper';
+import {
+  collectSelectableObjectivesForWorkshop,
+  sanitizeGuidedText
+} from '../utils/guidedSessionHelper';
+import { GuidedSessionWizard, GuidedSessionSubmitPayload } from './GuidedSessionWizard';
 import { WorkshopBriefAnamnesisForm } from './WorkshopBriefAnamnesisForm';
 import { WorkshopFamilyReportModal } from './WorkshopFamilyReportModal';
+import { RelaxationStoryModal } from './RelaxationStoryModal';
 import { 
   Users, 
   Plus, 
@@ -53,7 +61,8 @@ import {
   Archive,
   BarChart3,
   Send,
-  ClipboardList
+  ClipboardList,
+  BookOpen
 } from 'lucide-react';
 
 interface PsychomotorWorkshopsViewProps {
@@ -68,6 +77,9 @@ interface PsychomotorWorkshopsViewProps {
   sessions: PsychomotorWorkshopSession[];
   briefAnamnesisList?: PsychomotorBriefAnamnesis[];
   familyReports?: PsychomotorFamilyReport[];
+  relaxationStories?: RelaxationStoryRecord[];
+  onSaveRelaxationStory?: (story: RelaxationStoryRecord) => Promise<void> | void;
+  onDeleteRelaxationStory?: (storyId: string) => Promise<void> | void;
 }
 
 export const PsychomotorWorkshopsView: React.FC<PsychomotorWorkshopsViewProps> = ({
@@ -81,7 +93,10 @@ export const PsychomotorWorkshopsView: React.FC<PsychomotorWorkshopsViewProps> =
   evaluations,
   sessions,
   briefAnamnesisList = [],
-  familyReports = []
+  familyReports = [],
+  relaxationStories = [],
+  onSaveRelaxationStory,
+  onDeleteRelaxationStory
 }) => {
   // Sub-sección activa: 'grupos' | 'participantes' | 'evaluaciones' | 'sesiones' | 'pagos'
   const [activeSection, setActiveSection] = useState<'grupos' | 'participantes' | 'evaluaciones' | 'sesiones' | 'pagos'>('grupos');
@@ -108,6 +123,7 @@ export const PsychomotorWorkshopsView: React.FC<PsychomotorWorkshopsViewProps> =
     name: string;
   } | null>(null);
   const [isDeletingTarget, setIsDeletingTarget] = useState(false);
+  const [storyModalGroupId, setStoryModalGroupId] = useState<string | null>(null);
 
   // --------------------------------------------------------------------------
   // MODALES
@@ -184,6 +200,8 @@ export const PsychomotorWorkshopsView: React.FC<PsychomotorWorkshopsViewProps> =
 
   // Modal Nueva Sesión
   const [showSessionModal, setShowSessionModal] = useState(false);
+  const [sessionMode, setSessionMode] = useState<ProgressNoteMode>('guiada_fases');
+  const [editingSession, setEditingSession] = useState<PsychomotorWorkshopSession | null>(null);
   const [sessionGroupId, setSessionGroupId] = useState('');
   const [sessionDate, setSessionDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [sessionTopic, setSessionTopic] = useState('');
@@ -532,6 +550,8 @@ export const PsychomotorWorkshopsView: React.FC<PsychomotorWorkshopsViewProps> =
   // --------------------------------------------------------------------------
   const handleOpenAddSession = (grpId?: string) => {
     const targetGroupId = grpId || selectedGroupId;
+    setEditingSession(null);
+    setSessionMode('guiada_fases');
     setSessionGroupId(targetGroupId);
     setSessionDate(new Date().toISOString().slice(0, 10));
     setSessionTopic('');
@@ -544,6 +564,92 @@ export const PsychomotorWorkshopsView: React.FC<PsychomotorWorkshopsViewProps> =
     });
     setSessionAttendance(initialAtt);
     setShowSessionModal(true);
+  };
+
+  const handleOpenEditSession = (sess: PsychomotorWorkshopSession) => {
+    setEditingSession(sess);
+    setSessionMode(sess.mode === 'guiada_fases' && sess.guidedSession ? 'guiada_fases' : 'libre');
+    setSessionGroupId(sess.groupId);
+    setSessionDate(sess.date || new Date().toISOString().slice(0, 10));
+    setSessionTopic(sess.topicOrActivity || '');
+    setSessionNotes(sess.generalNotes || '');
+
+    const grpParts = participants.filter(p => p.groupId === sess.groupId);
+    const initialAtt: Record<string, { attendance: AttendanceStatus; observation: string; score: number }> = {};
+    grpParts.forEach(p => {
+      const existingRec = sess.participants?.find(sp => sp.participantId === p.id);
+      initialAtt[p.id] = {
+        attendance: existingRec?.attendance || 'presente',
+        observation: existingRec?.observation || '',
+        score: existingRec?.sessionScore || 3
+      };
+    });
+    setSessionAttendance(initialAtt);
+    setShowSessionModal(true);
+  };
+
+  const handleGuidedWorkshopSubmit = async (payload: GuidedSessionSubmitPayload) => {
+    const targetGroup = groups.find(g => g.id === sessionGroupId) || activeGroup;
+    const grpId = targetGroup?.id || sessionGroupId;
+    const currentGrpSessions = sessions.filter(s => s.groupId === grpId);
+    const attMap = payload.workshopAttendance || sessionAttendance;
+
+    const sessionParticipantsList = Object.entries(attMap).map(([pid, record]) => {
+      const prevScore = editingSession?.participants?.find(sp => sp.participantId === pid)?.sessionScore;
+      return {
+        participantId: pid,
+        attendance: record.attendance,
+        observation: record.observation?.trim() || undefined,
+        sessionScore: typeof prevScore === 'number' ? prevScore : 3
+      };
+    });
+
+    const sessionNum = editingSession ? editingSession.sessionNumber : (payload.guidedSession.sessionNumber || currentGrpSessions.length + 1);
+    const topicClean = sanitizeGuidedText(payload.workshopTopic || '').trim() || `Sesión #${sessionNum} — Psicomotricidad grupal`;
+
+    const savedSession: PsychomotorWorkshopSession = {
+      id: editingSession ? editingSession.id : `psess_${Date.now()}`,
+      userId: currentUserId,
+      groupId: grpId,
+      sessionNumber: sessionNum,
+      date: payload.date,
+      topicOrActivity: topicClean,
+      generalNotes: payload.summaryText.trim() || undefined,
+      mode: 'guiada_fases',
+      workedGoals: (payload.guidedSession.selectedObjectives || []).map(sanitizeGuidedText).filter(Boolean),
+      guidedSession: payload.guidedSession,
+      participants: sessionParticipantsList,
+      createdAt: editingSession?.createdAt || new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    };
+
+    try {
+      await psychomotorWorkshopService.saveSession(currentUserId, savedSession);
+      setShowSessionModal(false);
+      setEditingSession(null);
+      notify(`Sesión guiada #${savedSession.sessionNumber} guardada en Firebase Firestore.`);
+      triggerAggregatedMarketingSync(grpId, savedSession);
+    } catch (err: any) {
+      notify(`Error guardando sesión guiada: ${err.message}`, 'error');
+    }
+  };
+
+  const handleAcceptWorkshopInstructionGoal = async (goalText: string) => {
+    const targetGroup = groups.find(g => g.id === sessionGroupId) || activeGroup;
+    if (!targetGroup) return;
+    const currentLines = (targetGroup.objectiveSummary || '')
+      .split(/\n+/)
+      .map(l => l.trim())
+      .filter(Boolean);
+    if (currentLines.some(l => l.toLowerCase().includes('siga instrucciones'))) {
+      return;
+    }
+    const updatedSummary = [...currentLines, goalText].join('\n');
+    await psychomotorWorkshopService.saveGroup(currentUserId, {
+      ...targetGroup,
+      objectiveSummary: updatedSummary
+    });
+    notify(`Objetivo agregado al grupo "${targetGroup.name}".`);
   };
 
   const handleSaveSession = async (e: React.FormEvent) => {
@@ -562,23 +668,27 @@ export const PsychomotorWorkshopsView: React.FC<PsychomotorWorkshopsViewProps> =
     }));
 
     const payload: PsychomotorWorkshopSession = {
-      id: `psess_${Date.now()}`,
+      id: editingSession ? editingSession.id : `psess_${Date.now()}`,
       userId: currentUserId,
       groupId: sessionGroupId,
-      sessionNumber: currentGrpSessions.length + 1,
+      sessionNumber: editingSession ? editingSession.sessionNumber : currentGrpSessions.length + 1,
       date: sessionDate,
-      topicOrActivity: sessionTopic.trim(),
-      generalNotes: sessionNotes.trim() || undefined,
+      topicOrActivity: sanitizeGuidedText(sessionTopic.trim()),
+      generalNotes: sessionNotes.trim() ? sanitizeGuidedText(sessionNotes.trim()) : undefined,
+      mode: editingSession?.mode || 'libre',
+      workedGoals: editingSession?.workedGoals,
+      guidedSession: editingSession?.guidedSession,
       participants: sessionParticipantsList,
-      createdAt: new Date().toISOString(),
+      createdAt: editingSession?.createdAt || new Date().toISOString(),
       updatedAt: new Date().toISOString()
     };
 
     try {
       await psychomotorWorkshopService.saveSession(currentUserId, payload);
       setShowSessionModal(false);
+      setEditingSession(null);
       notify(`Sesión #${payload.sessionNumber} guardada en Firebase Firestore.`);
-      triggerAggregatedMarketingSync(sessionGroupId);
+      triggerAggregatedMarketingSync(sessionGroupId, payload);
     } catch (err: any) {
       notify(`Error guardando sesión: ${err.message}`, 'error');
     }
@@ -587,7 +697,7 @@ export const PsychomotorWorkshopsView: React.FC<PsychomotorWorkshopsViewProps> =
   // --------------------------------------------------------------------------
   // SINCRONIZACIÓN AGREGADA CON MARKETING (100% ANÓNIMA)
   // --------------------------------------------------------------------------
-  const triggerAggregatedMarketingSync = async (grpId: string) => {
+  const triggerAggregatedMarketingSync = async (grpId: string, extraSession?: PsychomotorWorkshopSession) => {
     const grp = groups.find(g => g.id === grpId);
     if (!grp) return;
 
@@ -627,9 +737,13 @@ export const PsychomotorWorkshopsView: React.FC<PsychomotorWorkshopsViewProps> =
       .map(([label]) => label)
       .slice(0, 3);
 
-    // Actividades exitosas de las sesiones
-    const grpSessions = sessions.filter(s => s.groupId === grpId);
-    const successfulActivities = grpSessions.map(s => s.topicOrActivity).filter(Boolean).slice(-4);
+    // Actividades exitosas de las sesiones (100% anónimo, nunca incluye nombres ni childObservations)
+    const baseSessions = sessions.filter(s => s.groupId === grpId && (!extraSession || s.id !== extraSession.id));
+    const grpSessions = extraSession ? [...baseSessions, extraSession] : baseSessions;
+    const successfulActivities = grpSessions
+      .map(s => sanitizeGuidedText(s.guidedSession?.phase2Play?.playAndMaterials || s.topicOrActivity))
+      .filter(Boolean)
+      .slice(-4);
 
     // % Asistencia promedio
     let totalAttRecords = 0;
@@ -894,30 +1008,46 @@ export const PsychomotorWorkshopsView: React.FC<PsychomotorWorkshopsViewProps> =
                     </div>
                   </div>
 
-                  <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
-                    <button
-                      onClick={() => {
-                        setSelectedGroupId(grp.id);
-                        setActiveSection('participantes');
-                      }}
-                      className="text-xs font-bold text-emerald-700 hover:text-emerald-900 flex items-center gap-1 cursor-pointer"
-                    >
-                      <span>Ver {grpParts.length} participantes</span>
-                      <ChevronRight className="w-3.5 h-3.5" />
-                    </button>
+                  <div className="mt-4 pt-3 border-t border-slate-100 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        onClick={() => {
+                          setSelectedGroupId(grp.id);
+                          setActiveSection('participantes');
+                        }}
+                        className="text-xs font-bold text-emerald-700 hover:text-emerald-900 flex items-center gap-1 cursor-pointer"
+                      >
+                        <span>Ver {grpParts.length} participantes</span>
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
 
-                    <button
-                      onClick={() => handleOpenAddParticipant(grp.id)}
-                      disabled={isFull}
-                      className={`text-xs font-bold px-2.5 py-1.5 rounded-lg flex items-center gap-1 transition-colors ${
-                        isFull 
-                          ? 'bg-slate-100 text-slate-400 cursor-not-allowed' 
-                          : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 cursor-pointer'
-                      }`}
-                    >
-                      <Plus className="w-3 h-3" />
-                      <span>Inscribir</span>
-                    </button>
+                      <button
+                        onClick={() => handleOpenAddParticipant(grp.id)}
+                        disabled={isFull}
+                        className={`text-xs font-bold px-2.5 py-1.5 rounded-lg flex items-center gap-1 transition-colors ${
+                          isFull 
+                            ? 'bg-slate-100 text-slate-400 cursor-not-allowed' 
+                            : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 cursor-pointer'
+                        }`}
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>Inscribir</span>
+                      </button>
+                    </div>
+
+                    {onSaveRelaxationStory && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedGroupId(grp.id);
+                          setStoryModalGroupId(grp.id);
+                        }}
+                        className="w-full px-3 py-1.5 rounded-lg bg-cyan-50 hover:bg-cyan-100 border border-cyan-200 text-cyan-900 font-bold text-[11px] flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <BookOpen className="w-3.5 h-3.5 text-cyan-700 shrink-0" />
+                        <span>Generar cuento para la próxima sesión</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               );
@@ -1353,13 +1483,25 @@ export const PsychomotorWorkshopsView: React.FC<PsychomotorWorkshopsViewProps> =
               </p>
             </div>
 
-            <button
-              onClick={() => handleOpenAddSession(selectedGroupId)}
-              className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl text-xs shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>+ Registrar Nueva Sesión</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {onSaveRelaxationStory && activeGroup && (
+                <button
+                  type="button"
+                  onClick={() => setStoryModalGroupId(activeGroup.id)}
+                  className="px-3.5 py-2 bg-cyan-700 hover:bg-cyan-600 text-white font-bold rounded-xl text-xs shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer"
+                >
+                  <BookOpen className="w-3.5 h-3.5" />
+                  <span>Generar cuento para la próxima sesión</span>
+                </button>
+              )}
+              <button
+                onClick={() => handleOpenAddSession(selectedGroupId)}
+                className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl text-xs shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>+ Registrar Nueva Sesión</span>
+              </button>
+            </div>
           </div>
 
           <div className="space-y-3">
@@ -1376,23 +1518,98 @@ export const PsychomotorWorkshopsView: React.FC<PsychomotorWorkshopsViewProps> =
                         #{sess.sessionNumber}
                       </span>
                       <div>
-                        <h4 className="text-sm font-black text-slate-900">{sess.topicOrActivity}</h4>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <h4 className="text-sm font-black text-slate-900">{sess.topicOrActivity}</h4>
+                          {sess.mode === 'guiada_fases' && sess.guidedSession && (
+                            <span className="text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 px-2 py-0.5 rounded-full">
+                              Nota guiada por fases
+                            </span>
+                          )}
+                        </div>
                         <span className="text-[11px] text-slate-500">Fecha: {formatDateDMY(sess.date)}</span>
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-3">
+                    <div className="flex items-center gap-2">
                       <span className="text-xs font-bold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200">
                         Asistencia: {presentCount} / {totalParts} ({attRate}%)
                       </span>
+                      <button
+                        type="button"
+                        onClick={() => handleOpenEditSession(sess)}
+                        title="Editar sesión"
+                        className="p-1.5 rounded-lg border border-slate-200 text-slate-500 hover:text-indigo-700 hover:bg-indigo-50 transition-colors cursor-pointer"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                      </button>
                     </div>
                   </div>
 
+                  {sess.workedGoals && sess.workedGoals.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {sess.workedGoals.map((wg, i) => (
+                        <span key={i} className="text-[10px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 px-2 py-0.5 rounded-md">
+                          Objetivo: {wg}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
                   {sess.generalNotes && (
-                    <p className="text-xs text-slate-600 bg-slate-50 p-2.5 rounded-xl border border-slate-200 italic">
-                      "{sess.generalNotes}"
+                    <p className="text-xs text-slate-700 bg-slate-50 p-2.5 rounded-xl border border-slate-200 whitespace-pre-line">
+                      {sess.generalNotes}
                     </p>
                   )}
+
+                  {sess.mode === 'guiada_fases' && sess.guidedSession && (() => {
+                    const g = sess.guidedSession;
+                    const phaseTags = [
+                      { label: '1. Círculo', skipped: g.phase1Circle.skipped, obs: g.phase1Circle.childObservations || [] },
+                      { label: '2. Juego', skipped: g.phase2Play.skipped, obs: g.phase2Play.childObservations || [] },
+                      { label: '3. Representación', skipped: g.phase3Representation.skipped, obs: g.phase3Representation.childObservations || [] },
+                      { label: '4. Relajación', skipped: g.phase4Relaxation.skipped, obs: g.phase4Relaxation.childObservations || [] },
+                      { label: '5. Ordenar', skipped: g.phase5TidyUp.skipped, obs: g.phase5TidyUp.childObservations || [] }
+                    ];
+                    const childPhaseNotes = phaseTags.flatMap(pt =>
+                      pt.obs
+                        .filter(o => o.observation && o.observation.trim())
+                        .map(o => ({ phase: pt.label, childName: o.participantName, text: o.observation }))
+                    );
+
+                    return (
+                      <div className="space-y-2">
+                        <div className="flex flex-wrap gap-1.5">
+                          {phaseTags.map(pt => (
+                            <span
+                              key={pt.label}
+                              className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
+                                pt.skipped
+                                  ? 'bg-slate-100 text-slate-500 border-slate-200'
+                                  : 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                              }`}
+                            >
+                              {pt.label}: {pt.skipped ? 'No registrada' : 'Registrada'}
+                            </span>
+                          ))}
+                        </div>
+                        {childPhaseNotes.length > 0 && (
+                          <div className="bg-indigo-50/50 border border-indigo-100 rounded-xl p-2.5 space-y-1">
+                            <span className="text-[10px] font-black uppercase text-indigo-700 block">
+                              Observaciones individuales por fase
+                            </span>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                              {childPhaseNotes.map((cn, idx) => (
+                                <div key={idx} className="text-[11px] bg-white border border-indigo-100 rounded-lg px-2 py-1 text-slate-700">
+                                  <span className="font-bold text-slate-900">{cn.childName}</span>{' '}
+                                  <span className="text-[10px] text-indigo-600 font-semibold">({cn.phase})</span>: {cn.text}
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   {/* Tabla de asistencia de la sesión */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
@@ -2136,129 +2353,211 @@ export const PsychomotorWorkshopsView: React.FC<PsychomotorWorkshopsViewProps> =
       })()}
 
       {/* ===================================================================== */}
-      {/* MODAL: NUEVA SESIÓN Y ASISTENCIA                                     */}
+      {/* MODAL: NUEVA SESIÓN Y ASISTENCIA (GUIADA POR FASES O LIBRE)           */}
       {/* ===================================================================== */}
-      {showSessionModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-xl w-full p-6 shadow-2xl border border-slate-200 space-y-4 animate-in zoom-in-95 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <h3 className="text-base font-black text-slate-900">
-                Registrar Sesión y Asistencia
-              </h3>
-              <button onClick={() => setShowSessionModal(false)} className="text-slate-400 hover:text-slate-600 cursor-pointer">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
+      {showSessionModal && (() => {
+        const targetGroup = groups.find(g => g.id === sessionGroupId) || activeGroup;
+        const targetParts = participants.filter(p => p.groupId === (targetGroup?.id || sessionGroupId));
+        const prevGroupSessions = sessions.filter(
+          s => s.groupId === (targetGroup?.id || sessionGroupId) && (!editingSession || s.id !== editingSession.id)
+        );
+        const availableWorkshopObjectives = collectSelectableObjectivesForWorkshop({
+          group: targetGroup,
+          groupParticipants: targetParts,
+          evaluations
+        });
+        const guidedAttInit: Record<string, { attendance: AttendanceStatus; observation: string }> = {};
+        targetParts.forEach(p => {
+          const rec = sessionAttendance[p.id];
+          guidedAttInit[p.id] = {
+            attendance: rec?.attendance || 'presente',
+            observation: rec?.observation || ''
+          };
+        });
 
-            <form onSubmit={handleSaveSession} className="space-y-3.5 text-xs">
-              <div className="grid grid-cols-2 gap-2">
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className={`bg-white rounded-3xl ${sessionMode === 'guiada_fases' ? 'max-w-3xl' : 'max-w-xl'} w-full p-6 shadow-2xl border border-slate-200 space-y-4 animate-in zoom-in-95 max-h-[92vh] overflow-y-auto`}>
+              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
                 <div>
-                  <label className="font-bold text-slate-700 block mb-1">Fecha de la Sesión *</label>
-                  <input
-                    type="date"
-                    required
-                    value={sessionDate}
-                    onChange={e => setSessionDate(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs"
-                  />
+                  <h3 className="text-base font-black text-slate-900">
+                    {editingSession ? `Editar Sesión #${editingSession.sessionNumber}` : 'Registrar Sesión y Asistencia'}
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Grupo: {targetGroup?.name || 'Taller Psicomotriz'} ({targetParts.length} participante(s))
+                  </p>
                 </div>
-                <div>
-                  <label className="font-bold text-slate-700 block mb-1">Tema / Actividad Principal *</label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="ej: Circuito de saltos y caídas seguras"
-                    value={sessionTopic}
-                    onChange={e => setSessionTopic(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs"
-                  />
-                </div>
+                <button onClick={() => { setShowSessionModal(false); setEditingSession(null); }} className="text-slate-400 hover:text-slate-600 cursor-pointer">
+                  <X className="w-5 h-5" />
+                </button>
               </div>
 
-              <div>
-                <label className="font-bold text-slate-700 block mb-1">Asistencia por Participante</label>
-                <div className="space-y-2 border border-slate-200 rounded-xl p-3 bg-slate-50/50">
-                  {participants.filter(p => p.groupId === sessionGroupId).map(p => {
-                    const record = sessionAttendance[p.id] || { attendance: 'presente', observation: '', score: 3 };
-
-                    return (
-                      <div key={p.id} className="p-2.5 bg-white border border-slate-200 rounded-xl space-y-2">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-bold text-slate-900">{p.firstName} {p.lastName}</span>
-                          <div className="flex items-center gap-1">
-                            {(['presente', 'ausente', 'justificado'] as AttendanceStatus[]).map(st => (
-                              <button
-                                key={st}
-                                type="button"
-                                onClick={() => {
-                                  setSessionAttendance(prev => ({
-                                    ...prev,
-                                    [p.id]: { ...record, attendance: st }
-                                  }));
-                                }}
-                                className={`px-2 py-1 rounded text-[10px] font-bold uppercase transition-colors cursor-pointer ${
-                                  record.attendance === st
-                                    ? st === 'presente' ? 'bg-emerald-600 text-white'
-                                    : st === 'justificado' ? 'bg-blue-600 text-white'
-                                    : 'bg-rose-600 text-white'
-                                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                                }`}
-                              >
-                                {st}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-
-                        <input
-                          type="text"
-                          placeholder="Observación breve del niño en esta sesión (ej: gran entusiasmo en trepa)"
-                          value={record.observation || ''}
-                          onChange={e => {
-                            const val = e.target.value;
-                            setSessionAttendance(prev => ({
-                              ...prev,
-                              [p.id]: { ...record, observation: val }
-                            }));
-                          }}
-                          className="w-full px-2.5 py-1 bg-slate-50 border border-slate-200 rounded-lg text-xs"
-                        />
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div>
-                <label className="font-bold text-slate-700 block mb-1">Notas Generales de la Sesión</label>
-                <textarea
-                  rows={2}
-                  placeholder="Dinámica general del grupo, respuesta a los límites..."
-                  value={sessionNotes}
-                  onChange={e => setSessionNotes(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs"
-                />
-              </div>
-
-              <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-2">
+              {/* Selector de modo: Nota guiada por fases vs Nota libre */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 bg-slate-50 p-1.5 rounded-2xl border border-slate-200">
                 <button
                   type="button"
-                  onClick={() => setShowSessionModal(false)}
-                  className="px-4 py-2 text-slate-600 font-bold hover:text-slate-900 cursor-pointer"
+                  onClick={() => setSessionMode('guiada_fases')}
+                  className={`px-3 py-2 rounded-xl text-left transition-all cursor-pointer ${
+                    sessionMode === 'guiada_fases'
+                      ? 'bg-emerald-600 text-white shadow-xs'
+                      : 'text-slate-600 hover:bg-white'
+                  }`}
                 >
-                  Cancelar
+                  <span className="text-xs font-black block">Nota guiada por fases (Sugerida)</span>
+                  <span className={`text-[10px] block ${sessionMode === 'guiada_fases' ? 'text-emerald-100' : 'text-slate-500'}`}>
+                    5 fases paso a paso + observaciones individuales opcionales por participante
+                  </span>
                 </button>
                 <button
-                  type="submit"
-                  className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl shadow-xs transition-colors cursor-pointer"
+                  type="button"
+                  onClick={() => setSessionMode('libre')}
+                  className={`px-3 py-2 rounded-xl text-left transition-all cursor-pointer ${
+                    sessionMode === 'libre'
+                      ? 'bg-slate-900 text-white shadow-xs'
+                      : 'text-slate-600 hover:bg-white'
+                  }`}
                 >
-                  Guardar Sesión
+                  <span className="text-xs font-black block">Nota libre (registro rápido)</span>
+                  <span className={`text-[10px] block ${sessionMode === 'libre' ? 'text-slate-300' : 'text-slate-500'}`}>
+                    Formato breve clásico: tema, asistencia y notas generales del grupo
+                  </span>
                 </button>
               </div>
-            </form>
+
+              {sessionMode === 'guiada_fases' ? (
+                <GuidedSessionWizard
+                  uid={currentUserId}
+                  targetType="taller"
+                  targetId={targetGroup?.id || sessionGroupId || 'default_group'}
+                  subjectName={targetGroup?.name || 'Taller Psicomotriz'}
+                  subjectMeta={`${targetParts.length} participante(s)`}
+                  initialDate={sessionDate}
+                  defaultSessionNumber={editingSession ? editingSession.sessionNumber : prevGroupSessions.length + 1}
+                  availableObjectives={availableWorkshopObjectives}
+                  existingGuidedSession={editingSession?.guidedSession || null}
+                  groupId={targetGroup?.id || sessionGroupId}
+                  groupParticipants={targetParts}
+                  initialWorkshopAttendance={guidedAttInit}
+                  initialWorkshopTopic={sessionTopic}
+                  previousWorkshopSessions={prevGroupSessions}
+                  preparedStories={relaxationStories.filter(s => s.scope === 'grupal' && s.groupId === (targetGroup?.id || sessionGroupId))}
+                  onAcceptInstructionGoal={handleAcceptWorkshopInstructionGoal}
+                  onCancel={() => { setShowSessionModal(false); setEditingSession(null); }}
+                  onSubmit={handleGuidedWorkshopSubmit}
+                  isEditing={Boolean(editingSession)}
+                />
+              ) : (
+                <form onSubmit={handleSaveSession} className="space-y-3.5 text-xs">
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="font-bold text-slate-700 block mb-1">Fecha de la Sesión *</label>
+                      <input
+                        type="date"
+                        required
+                        value={sessionDate}
+                        onChange={e => setSessionDate(e.target.value)}
+                        className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="font-bold text-slate-700 block mb-1">Tema / Actividad Principal *</label>
+                      <input
+                        type="text"
+                        required
+                        placeholder="ej: Circuito de saltos y caídas seguras"
+                        value={sessionTopic}
+                        onChange={e => setSessionTopic(e.target.value)}
+                        className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1">Asistencia por Participante</label>
+                    <div className="space-y-2 border border-slate-200 rounded-xl p-3 bg-slate-50/50">
+                      {targetParts.map(p => {
+                        const record = sessionAttendance[p.id] || { attendance: 'presente', observation: '', score: 3 };
+
+                        return (
+                          <div key={p.id} className="p-2.5 bg-white border border-slate-200 rounded-xl space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-bold text-slate-900">{p.firstName} {p.lastName}</span>
+                              <div className="flex items-center gap-1">
+                                {(['presente', 'ausente', 'justificado'] as AttendanceStatus[]).map(st => (
+                                  <button
+                                    key={st}
+                                    type="button"
+                                    onClick={() => {
+                                      setSessionAttendance(prev => ({
+                                        ...prev,
+                                        [p.id]: { ...record, attendance: st }
+                                      }));
+                                    }}
+                                    className={`px-2 py-1 rounded text-[10px] font-bold uppercase transition-colors cursor-pointer ${
+                                      record.attendance === st
+                                        ? st === 'presente' ? 'bg-emerald-600 text-white'
+                                        : st === 'justificado' ? 'bg-blue-600 text-white'
+                                        : 'bg-rose-600 text-white'
+                                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                                    }`}
+                                  >
+                                    {st}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+
+                            <input
+                              type="text"
+                              placeholder="Observación breve del niño en esta sesión (ej: gran entusiasmo en trepa)"
+                              value={record.observation || ''}
+                              onChange={e => {
+                                const val = e.target.value;
+                                setSessionAttendance(prev => ({
+                                  ...prev,
+                                  [p.id]: { ...record, observation: val }
+                                }));
+                              }}
+                              className="w-full px-2.5 py-1 bg-slate-50 border border-slate-200 rounded-lg text-xs"
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1">Notas Generales de la Sesión</label>
+                    <textarea
+                      rows={2}
+                      placeholder="Dinámica general del grupo, respuesta a los límites..."
+                      value={sessionNotes}
+                      onChange={e => setSessionNotes(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs"
+                    />
+                  </div>
+
+                  <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => { setShowSessionModal(false); setEditingSession(null); }}
+                      className="px-4 py-2 text-slate-600 font-bold hover:text-slate-900 cursor-pointer"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="submit"
+                      className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl shadow-xs transition-colors cursor-pointer"
+                    >
+                      {editingSession ? 'Actualizar Sesión' : 'Guardar Sesión'}
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* ===================================================================== */}
       {/* MODAL: INFORME BREVE PARA FAMILIAS (1 PÁGINA)                        */}
@@ -2342,6 +2641,31 @@ export const PsychomotorWorkshopsView: React.FC<PsychomotorWorkshopsViewProps> =
           </div>
         </div>
       )}
+
+      {/* ===================================================================== */}
+      {/* MODAL: CUENTO DE RELAJACIÓN PARA FASE 4 DEL TALLER GRUPAL            */}
+      {/* ===================================================================== */}
+      {storyModalGroupId && onSaveRelaxationStory && (() => {
+        const targetGrp = groups.find(g => g.id === storyModalGroupId);
+        if (!targetGrp) return null;
+        const grpParts = participants.filter(p => p.groupId === targetGrp.id);
+        const sensitiveNames = grpParts.flatMap(p => [p.firstName, p.lastName, p.caregiverName]).filter(Boolean);
+        return (
+          <RelaxationStoryModal
+            scope="grupal"
+            workshopGroup={targetGrp}
+            workshopSessions={sessions.filter(s => s.groupId === targetGrp.id)}
+            participantSensitiveNames={sensitiveNames}
+            savedStories={relaxationStories.filter(s => s.scope === 'grupal' && s.groupId === targetGrp.id)}
+            onSaveStory={async (story) => {
+              await onSaveRelaxationStory(story);
+              notify(`Cuento de relajación guardado para el grupo "${targetGrp.name}".`);
+            }}
+            onDeleteStory={onDeleteRelaxationStory}
+            onClose={() => setStoryModalGroupId(null)}
+          />
+        );
+      })()}
 
     </div>
   );

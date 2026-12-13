@@ -275,7 +275,7 @@ async function canvasToPngUint8Array(canvas: HTMLCanvasElement): Promise<Uint8Ar
   });
 }
 
-function getOfficialKinesferaLogoStandaloneSvg(): string {
+export function getOfficialKinesferaLogoStandaloneSvg(): string {
   const rays = [0, 22.5, 45, 67.5, 90, 112.5, 135, 157.5, 180, 202.5, 225, 247.5, 270, 292.5, 315, 337.5]
     .map(deg => `<rect x="45.5" y="2" width="9" height="12" rx="4.5" transform="rotate(${deg} 50 50)" />`)
     .join('');

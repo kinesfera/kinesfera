@@ -10,6 +10,7 @@ import {
 } from '../types';
 import { calculatePatientAge, formatDateDMY } from './ageHelper';
 import { sanitizeFamilyLanguage } from './progressReportHelper';
+import { buildAreaOutcomesFromGuidedClosing } from './guidedSessionHelper';
 
 export const CLINICAL_WORK_AREAS = [
   'Control cefálico y simetría cervical',
@@ -152,10 +153,12 @@ export function generateAdaptiveWeeklyPlan(params: {
       .sort((a, b) => (b.date || '').localeCompare(a.date || ''))[0] ||
     null;
 
-  // Gather area outcomes from session closing, or infer neutral baselines from diagnosis/age (max 5 activities)
+  // Gather area outcomes from session closing (or guided closing if available), else infer neutral baselines
   let rawOutcomes: SessionAreaOutcome[] =
     latestNote?.areaOutcomes && latestNote.areaOutcomes.length > 0
       ? [...latestNote.areaOutcomes]
+      : latestNote?.guidedSession?.closing
+      ? buildAreaOutcomesFromGuidedClosing(latestNote.guidedSession.closing)
       : [];
 
   if (rawOutcomes.length === 0) {
@@ -259,10 +262,31 @@ export function generateAdaptiveWeeklyPlan(params: {
       : 'Anticipar el juego avisando con calma cuándo comienza y cuándo termina.'
   ];
 
+  const guidedClosing = latestNote?.guidedSession?.closing;
+  const guidedExtraNotes = [
+    guidedClosing?.highlightedAchievements?.trim()
+      ? `Logro destacado en sesión: ${guidedClosing.highlightedAchievements.trim()}`
+      : '',
+    guidedClosing?.nextSessionSuggestion?.trim()
+      ? `Continuidad sugerida: ${guidedClosing.nextSessionSuggestion.trim()}`
+      : '',
+    !latestNote?.guidedSession?.phase4Relaxation?.skipped &&
+    latestNote?.guidedSession?.phase4Relaxation?.corporalEmotionalResponse?.trim()
+      ? `Calma y regulación: ${latestNote.guidedSession.phase4Relaxation.corporalEmotionalResponse.trim()}`
+      : ''
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
   const kinesiologistNotes = sanitizeFamilyLanguage(
-    latestNote?.sessionObservations ||
-      latestNote?.notes ||
-      `Pauta semana ${weekNumber} ajustada automáticamente según lo observado en la última sesión (${formatDateDMY(latestNote?.date || generatedDate)}).`
+    [
+      latestNote?.sessionObservations ||
+        latestNote?.notes ||
+        `Pauta semana ${weekNumber} ajustada automáticamente según lo observado en la última sesión (${formatDateDMY(latestNote?.date || generatedDate)}).`,
+      guidedExtraNotes
+    ]
+      .filter(Boolean)
+      .join(' — ')
   );
 
   const draft: AdaptiveWeeklyPlanRecord = {
