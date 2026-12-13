@@ -139,8 +139,8 @@ export const MarketingBusinessHub: React.FC<MarketingBusinessHubProps> = ({
       priorPlans: autoMonthlyPlans
     })
       .then((plan) => onSaveAutoMonthlyPlan(plan))
-      .catch(() => {
-        // Silencioso si no hay GEMINI_API_KEY o conectividad; el usuario verá el detalle al abrir la subpestaña 8
+      .catch((err) => {
+        console.error('Error en generación automática del plan mensual (MarketingBusinessHub):', err);
       });
   }, [hasCurrentMonthAutoPlan, currentMonthMeta.monthKey, currentMonthMeta.monthLabel, onSaveAutoMonthlyPlan, clinicalInsights, autoMonthlyPlans]);
 

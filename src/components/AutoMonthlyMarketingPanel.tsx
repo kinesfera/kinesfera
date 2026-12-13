@@ -58,6 +58,8 @@ export const AutoMonthlyMarketingPanel: React.FC<AutoMonthlyMarketingPanelProps>
   const [activeBucket, setActiveBucket] = useState<PlanBucketKey>('weeklyCalendar');
 
   const [isGenerating, setIsGenerating] = useState(false);
+  const [retryingStatusMsg, setRetryingStatusMsg] = useState<string | null>(null);
+  const [lastAttemptedMode, setLastAttemptedMode] = useState<'automatico' | 'regenerado'>('automatico');
   const [isSaving, setIsSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -85,7 +87,9 @@ export const AutoMonthlyMarketingPanel: React.FC<AutoMonthlyMarketingPanelProps>
       return;
     }
 
+    setLastAttemptedMode(mode);
     setIsGenerating(true);
+    setRetryingStatusMsg(null);
     setErrorMsg(null);
     setStatusMsg(null);
 
@@ -101,7 +105,8 @@ export const AutoMonthlyMarketingPanel: React.FC<AutoMonthlyMarketingPanelProps>
         targetMonthLabel: targetMeta.monthLabel,
         mode,
         clinicalInsights,
-        priorPlans: savedPlans
+        priorPlans: savedPlans,
+        onStatusChange: msg => setRetryingStatusMsg(msg)
       });
 
       await onSavePlan(generated);
@@ -112,10 +117,14 @@ export const AutoMonthlyMarketingPanel: React.FC<AutoMonthlyMarketingPanelProps>
           : `Planificación de ${generated.monthLabel} regenerada y guardada con nuevas ideas.`
       );
     } catch (err: unknown) {
+      console.error('Error al generar planificación mensual con IA:', err);
       setErrorMsg(
-        err instanceof Error ? err.message : 'No se pudo generar la planificación mensual automática.'
+        err instanceof Error
+          ? err.message
+          : 'El servicio de IA está con alta demanda, intenta de nuevo en unos minutos'
       );
     } finally {
+      setRetryingStatusMsg(null);
       setIsGenerating(false);
     }
   };
@@ -297,14 +306,26 @@ export const AutoMonthlyMarketingPanel: React.FC<AutoMonthlyMarketingPanelProps>
         <div className="p-4 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-900 text-xs font-bold flex items-center gap-2.5">
           <Loader2 className="w-4 h-4 animate-spin text-indigo-700 shrink-0" />
           <span>
-            Consultando tendencias web actuales, documentos de Biblioteca y métricas anónimas de Kinesfera para construir el borrador del mes...
+            {retryingStatusMsg ||
+              'Consultando tendencias web actuales, documentos de Biblioteca y métricas anónimas de Kinesfera para construir el borrador del mes...'}
           </span>
         </div>
       )}
       {errorMsg && (
-        <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-center gap-2">
-          <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
-          <span>{errorMsg}</span>
+        <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+            <span>{errorMsg}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => runGeneration(lastAttemptedMode)}
+            disabled={isGenerating}
+            className="px-3 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-600 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shrink-0"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>Reintentar</span>
+          </button>
         </div>
       )}
       {statusMsg && (

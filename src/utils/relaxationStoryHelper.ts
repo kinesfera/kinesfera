@@ -21,6 +21,7 @@ import {
 import { calculatePatientAge, formatDateDMY } from './ageHelper';
 import { getCompanyBranding } from './brandingConfig';
 import { extractIsoDateYMD, sanitizeFilenameSegment } from './docxExportHelper';
+import { callAiEndpointWithResilience } from './aiRequestHelper';
 
 export function sanitizeStoryText(text: string): string {
   return String(text || '')
@@ -255,7 +256,8 @@ export function prepareAnonymizedStoryPayload(params: {
 }
 
 export async function generateRelaxationStoryWithAI(
-  payload: AnonymizedStoryPromptPayload
+  payload: AnonymizedStoryPromptPayload,
+  options?: { onStatusChange?: (statusMessage: string) => void }
 ): Promise<{
   title: string;
   storyText: string;
@@ -263,16 +265,17 @@ export async function generateRelaxationStoryWithAI(
   readingMinutes: number;
   breathingClosingCue: string;
 }> {
-  const res = await fetch('/api/stories/generate', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload)
+  const data = await callAiEndpointWithResilience<{
+    title?: string;
+    storyText?: string;
+    wordCount?: number;
+    readingMinutes?: number;
+    breathingClosingCue?: string;
+  }>({
+    url: '/api/stories/generate',
+    body: payload,
+    onStatusChange: options?.onStatusChange
   });
-
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data?.error || `Error ${res.status} al generar cuento con IA.`);
-  }
 
   return {
     title: sanitizeStoryText(data.title || 'Cuento de calma'),

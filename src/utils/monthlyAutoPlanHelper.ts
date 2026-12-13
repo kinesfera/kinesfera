@@ -17,6 +17,7 @@ import { AnonymizedClinicalMarketingInsights } from './clinicalMarketingInsights
 import { getCompanyBranding } from './brandingConfig';
 import { extractIsoDateYMD } from './docxExportHelper';
 import { libraryStorageService } from '../services/libraryStorageService';
+import { callAiEndpointWithResilience } from './aiRequestHelper';
 
 const SPANISH_MONTHS = [
   'Enero',
@@ -105,6 +106,7 @@ export async function generateAutoMonthlyContentPlan(params: {
   mode: 'automatico' | 'regenerado';
   clinicalInsights: AnonymizedClinicalMarketingInsights;
   priorPlans: AutoMonthlyContentPlan[];
+  onStatusChange?: (statusMessage: string) => void;
 }): Promise<AutoMonthlyContentPlan> {
   const current = getCurrentMonthKeyAndLabel();
   const monthKey = params.targetMonth || current.monthKey;
@@ -139,25 +141,21 @@ export async function generateAutoMonthlyContentPlan(params: {
     adaptivePlansCount: params.clinicalInsights.adaptivePlansCount
   };
 
-  const res = await fetch('/api/marketing/monthly-plan', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
+  const data = await callAiEndpointWithResilience<{
+    plan?: Record<string, unknown>;
+    webSources?: AutoMonthlyWebSource[];
+  }>({
+    url: '/api/marketing/monthly-plan',
+    body: {
       targetMonth: monthKey,
       targetMonthLabel: monthLabel,
       locationContext: 'Copiapó, Región de Atacama, Chile',
       anonymizedClinicalInsights: anonymizedClinicalPayload,
       libraryBusinessDocs: businessDocs,
       previousMonthTopics: priorTopics
-    })
+    },
+    onStatusChange: params.onStatusChange
   });
-
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(
-      data?.error || `Error ${res.status} al generar la planificación mensual automática.`
-    );
-  }
 
   const rawPlan = (data.plan || {}) as Record<string, unknown>;
   const mapList = (key: string, prefix: string): AutoMonthlyContentPiece[] => {

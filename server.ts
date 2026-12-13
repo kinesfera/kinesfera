@@ -3,11 +3,53 @@ import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
+import {
+  AI_HIGH_DEMAND_USER_MESSAGE,
+  generateContentWithRetryAndFallback,
+  ResilientAiError
+} from './serverAiHelper';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const GEMINI_MODEL = 'gemini-4-hydrogen';
+function initSseOrJsonResponder(req: express.Request, res: express.Response) {
+  const wantsSse = (req.headers.accept || '').includes('text/event-stream');
+  if (wantsSse) {
+    res.status(200);
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+  }
+
+  return {
+    sendStatus(message: string) {
+      if (wantsSse && !res.writableEnded) {
+        res.write(`data: ${JSON.stringify({ type: 'status', message })}\n\n`);
+      }
+    },
+    sendResult(data: unknown) {
+      if (wantsSse) {
+        if (!res.writableEnded) {
+          res.write(`data: ${JSON.stringify({ type: 'result', data })}\n\n`);
+          res.end();
+        }
+      } else {
+        res.json(data);
+      }
+    },
+    sendError(statusCode: number, payload: { error: string; userMessage: string; code: string }) {
+      if (wantsSse) {
+        if (!res.writableEnded) {
+          res.write(`data: ${JSON.stringify({ type: 'error', statusCode, ...payload })}\n\n`);
+          res.end();
+        }
+      } else {
+        res.status(statusCode).json(payload);
+      }
+    }
+  };
+}
 
 function sanitizeBannedSensoryTerms(text: string): string {
   return String(text || '')
@@ -95,49 +137,51 @@ async function startServer() {
   // Recibe solo parámetros anonimizados (sin RUT, apellidos, diagnósticos ni dirección)
   // =========================================================================
   app.post('/api/stories/generate', async (req, res) => {
+    const body = req.body || {};
+    const mode = body.mode === 'grupal' ? 'grupal' : 'individual';
+    const duration = body.duration === 'corto' ? 'corto' : 'medio';
+    const languageLevel = ['inicial', 'simple', 'expresivo'].includes(body.languageLevel)
+      ? body.languageLevel
+      : 'simple';
+    const readAloudMode = Boolean(body.readAloudMode);
+    const characterMode = body.characterMode === 'primer_nombre' ? 'primer_nombre' : 'ficticio';
+
+    const safeFirstName =
+      mode === 'individual' && characterMode === 'primer_nombre'
+        ? stripPiiFromString(String(body.characterFirstName || ''))
+            .split(/\s+/)[0]
+            .replace(/[^a-zA-ZáéíóúÁÉÍÓÚñÑüÜ-]/g, '')
+            .slice(0, 24)
+        : '';
+
+    const safeFictionalName = stripPiiFromString(String(body.fictionalName || 'Lumi')).slice(0, 32) || 'Lumi';
+    const protagonistDesc =
+      mode === 'grupal'
+        ? 'Un grupo de amiguitos tranquilos (ej. pequeños exploradores del bosque o animalitos amigos) sin señalar ni individualizar dificultades de nadie'
+        : characterMode === 'primer_nombre' && safeFirstName
+        ? `Protagonista llamado "${safeFirstName}" (solo primer nombre, sin apellido ni datos personales)`
+        : `Personaje ficticio llamado "${safeFictionalName}"`;
+
+    const ageText = stripPiiFromString(String(body.ageText || '4 años')).slice(0, 60);
+    const sessionActivity = stripPiiFromString(String(body.sessionActivity || '')).slice(0, 500);
+    const representationEmotion = stripPiiFromString(String(body.representationEmotion || '')).slice(0, 400);
+    const performanceSummary = stripPiiFromString(String(body.performanceSummary || '')).slice(0, 400);
+    const customTopic = stripPiiFromString(String(body.customTopic || '')).slice(0, 300);
+    const workedGoals = Array.isArray(body.workedGoals)
+      ? body.workedGoals
+          .map((g: unknown) => stripPiiFromString(String(g || '')).slice(0, 140))
+          .filter(Boolean)
+          .slice(0, 4)
+      : [];
+
+    if (!sessionActivity && !customTopic && workedGoals.length === 0) {
+      return res.status(400).json({
+        error: 'Debes indicar una nota de sesión anterior o escribir un tema para generar el cuento.'
+      });
+    }
+
+    const responder = initSseOrJsonResponder(req, res);
     try {
-      const body = req.body || {};
-      const mode = body.mode === 'grupal' ? 'grupal' : 'individual';
-      const duration = body.duration === 'corto' ? 'corto' : 'medio';
-      const languageLevel = ['inicial', 'simple', 'expresivo'].includes(body.languageLevel)
-        ? body.languageLevel
-        : 'simple';
-      const readAloudMode = Boolean(body.readAloudMode);
-      const characterMode = body.characterMode === 'primer_nombre' ? 'primer_nombre' : 'ficticio';
-
-      const safeFirstName =
-        mode === 'individual' && characterMode === 'primer_nombre'
-          ? stripPiiFromString(String(body.characterFirstName || ''))
-              .split(/\s+/)[0]
-              .replace(/[^a-zA-ZáéíóúÁÉÍÓÚñÑüÜ-]/g, '')
-              .slice(0, 24)
-          : '';
-
-      const safeFictionalName = stripPiiFromString(String(body.fictionalName || 'Lumi')).slice(0, 32) || 'Lumi';
-      const protagonistDesc =
-        mode === 'grupal'
-          ? 'Un grupo de amiguitos tranquilos (ej. pequeños exploradores del bosque o animalitos amigos) sin señalar ni individualizar dificultades de nadie'
-          : characterMode === 'primer_nombre' && safeFirstName
-          ? `Protagonista llamado "${safeFirstName}" (solo primer nombre, sin apellido ni datos personales)`
-          : `Personaje ficticio llamado "${safeFictionalName}"`;
-
-      const ageText = stripPiiFromString(String(body.ageText || '4 años')).slice(0, 60);
-      const sessionActivity = stripPiiFromString(String(body.sessionActivity || '')).slice(0, 500);
-      const representationEmotion = stripPiiFromString(String(body.representationEmotion || '')).slice(0, 400);
-      const performanceSummary = stripPiiFromString(String(body.performanceSummary || '')).slice(0, 400);
-      const customTopic = stripPiiFromString(String(body.customTopic || '')).slice(0, 300);
-      const workedGoals = Array.isArray(body.workedGoals)
-        ? body.workedGoals
-            .map((g: unknown) => stripPiiFromString(String(g || '')).slice(0, 140))
-            .filter(Boolean)
-            .slice(0, 4)
-        : [];
-
-      if (!sessionActivity && !customTopic && workedGoals.length === 0) {
-        return res.status(400).json({
-          error: 'Debes indicar una nota de sesión anterior o escribir un tema para generar el cuento.'
-        });
-      }
 
       const targetWords = duration === 'corto' ? 'entre 300 y 360 palabras' : 'entre 410 y 490 palabras';
       const languageDesc =
@@ -178,12 +222,18 @@ Devuelve EXCLUSIVAMENTE un objeto JSON válido con esta estructura exacta:
 }`;
 
       const ai = getGeminiClient();
-      const response = await ai.models.generateContent({
-        model: GEMINI_MODEL,
-        contents: prompt,
-        config: {
-          responseMimeType: 'application/json'
-        }
+      const { result: response, modelUsed } = await generateContentWithRetryAndFallback({
+        operationLabel: 'stories',
+        invokeModel: (model) =>
+          ai.models.generateContent({
+            model,
+            contents: prompt,
+            config: {
+              responseMimeType: 'application/json'
+            }
+          }),
+        onRetry: (info) => responder.sendStatus(info.message),
+        onFallback: (info) => responder.sendStatus(info.message)
       });
 
       const rawText = response.text || '';
@@ -195,23 +245,41 @@ Devuelve EXCLUSIVAMENTE un objeto JSON válido con esta estructura exacta:
 
       const storyText = (parsed.storyText || '').trim();
       if (!storyText) {
-        return res.status(502).json({ error: 'La IA devolvió un cuento vacío.' });
+        console.error('[IA:stories] Respuesta vacía tras modelo:', modelUsed);
+        return responder.sendError(502, {
+          error: 'La IA devolvió un cuento vacío.',
+          userMessage: AI_HIGH_DEMAND_USER_MESSAGE,
+          code: 'STORY_EMPTY'
+        });
       }
       const words = storyText.split(/\s+/).filter(Boolean).length;
 
-      return res.json({
+      return responder.sendResult({
         title: (parsed.title || 'El descanso tranquilo').trim(),
         storyText,
         wordCount: words,
         readingMinutes: Math.max(3, Math.min(5, Math.round(words / 100))),
         breathingClosingCue:
-          (parsed.breathingClosingCue || 'Inhala lento como una nube tibia... y suelta el aire despacito.').trim()
+          (parsed.breathingClosingCue || 'Inhala lento como una nube tibia... y suelta el aire despacito.').trim(),
+        modelUsed
       });
     } catch (error: unknown) {
+      if (error instanceof ResilientAiError) {
+        console.error('Error final /api/stories/generate:', error.message);
+        return responder.sendError(error.statusCode, {
+          error: error.message,
+          userMessage: error.userMessage,
+          code: error.code
+        });
+      }
       const errObj = error as Error & { statusCode?: number; code?: string };
       console.error('Error /api/stories/generate:', errObj);
-      return res.status(errObj.statusCode || 500).json({
+      return responder.sendError(errObj.statusCode || 500, {
         error: errObj.message || 'Error generando cuento con IA.',
+        userMessage:
+          errObj.code === 'MISSING_API_KEY' && errObj.message
+            ? errObj.message
+            : AI_HIGH_DEMAND_USER_MESSAGE,
         code: errObj.code || 'STORY_GEN_ERROR'
       });
     }
@@ -222,12 +290,14 @@ Devuelve EXCLUSIVAMENTE un objeto JSON válido con esta estructura exacta:
   // Combina datos propios anonimizados + búsqueda web en vivo + documentos Biblioteca (negocio)
   // =========================================================================
   app.post('/api/marketing/monthly-plan', async (req, res) => {
+    const body = req.body || {};
+    const targetMonth = String(body.targetMonth || '').trim();
+    if (!/^\d{4}-\d{2}$/.test(targetMonth)) {
+      return res.status(400).json({ error: 'targetMonth inválido. Debe tener formato YYYY-MM.' });
+    }
+
+    const responder = initSseOrJsonResponder(req, res);
     try {
-      const body = req.body || {};
-      const targetMonth = String(body.targetMonth || '').trim();
-      if (!/^\d{4}-\d{2}$/.test(targetMonth)) {
-        return res.status(400).json({ error: 'targetMonth inválido. Debe tener formato YYYY-MM.' });
-      }
 
       const targetMonthLabel = stripPiiFromString(String(body.targetMonthLabel || targetMonth)).slice(0, 60);
       const locationContext = stripPiiFromString(
@@ -352,12 +422,18 @@ Devuelve EXCLUSIVAMENTE un JSON válido dentro de \`\`\`json ... \`\`\` con esta
 }`;
 
       const ai = getGeminiClient();
-      const response = await ai.models.generateContent({
-        model: GEMINI_MODEL,
-        contents: prompt,
-        config: {
-          tools: [{ googleSearch: {} }]
-        }
+      const { result: response, modelUsed } = await generateContentWithRetryAndFallback({
+        operationLabel: 'marketing-monthly-plan',
+        invokeModel: (model) =>
+          ai.models.generateContent({
+            model,
+            contents: prompt,
+            config: {
+              tools: [{ googleSearch: {} }]
+            }
+          }),
+        onRetry: (info) => responder.sendStatus(info.message),
+        onFallback: (info) => responder.sendStatus(info.message)
       });
 
       const rawText = response.text || '';
@@ -380,15 +456,28 @@ Devuelve EXCLUSIVAMENTE un JSON válido dentro de \`\`\`json ... \`\`\` con esta
         }
       }
 
-      return res.json({
+      return responder.sendResult({
         plan: parsed,
-        webSources
+        webSources,
+        modelUsed
       });
     } catch (error: unknown) {
+      if (error instanceof ResilientAiError) {
+        console.error('Error final /api/marketing/monthly-plan:', error.message);
+        return responder.sendError(error.statusCode, {
+          error: error.message,
+          userMessage: error.userMessage,
+          code: error.code
+        });
+      }
       const errObj = error as Error & { statusCode?: number; code?: string };
       console.error('Error /api/marketing/monthly-plan:', errObj);
-      return res.status(errObj.statusCode || 500).json({
+      return responder.sendError(errObj.statusCode || 500, {
         error: errObj.message || 'Error generando planificación mensual automática con IA.',
+        userMessage:
+          errObj.code === 'MISSING_API_KEY' && errObj.message
+            ? errObj.message
+            : AI_HIGH_DEMAND_USER_MESSAGE,
         code: errObj.code || 'MARKETING_PLAN_ERROR'
       });
     }

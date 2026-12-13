@@ -95,6 +95,7 @@ export const RelaxationStoryModal: React.FC<RelaxationStoryModalProps> = ({
   const [editingStoryId, setEditingStoryId] = useState<string | null>(initialStory?.id || null);
 
   const [isGenerating, setIsGenerating] = useState(false);
+  const [retryingStatusMsg, setRetryingStatusMsg] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -132,6 +133,7 @@ export const RelaxationStoryModal: React.FC<RelaxationStoryModalProps> = ({
   const handleGenerate = async () => {
     setErrorMsg(null);
     setStatusMsg(null);
+    setRetryingStatusMsg(null);
 
     if (!selectedIndividualNote && !selectedWorkshopSession && !customTopic.trim()) {
       setErrorMsg(
@@ -157,7 +159,9 @@ export const RelaxationStoryModal: React.FC<RelaxationStoryModalProps> = ({
         readAloudMode
       });
 
-      const generated = await generateRelaxationStoryWithAI(payload);
+      const generated = await generateRelaxationStoryWithAI(payload, {
+        onStatusChange: msg => setRetryingStatusMsg(msg)
+      });
       setStoryTitle(generated.title);
       setStoryText(generated.storyText);
       setBreathingCue(generated.breathingClosingCue);
@@ -166,9 +170,11 @@ export const RelaxationStoryModal: React.FC<RelaxationStoryModalProps> = ({
         `Cuento generado (${generated.wordCount} palabras · ~${generated.readingMinutes} min). Puedes editarlo antes de guardar o exportar.`
       );
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Error generando cuento.';
+      console.error('Error al generar cuento con IA:', err);
+      const msg = err instanceof Error ? err.message : 'El servicio de IA está con alta demanda, intenta de nuevo en unos minutos';
       setErrorMsg(msg);
     } finally {
+      setRetryingStatusMsg(null);
       setIsGenerating(false);
     }
   };
@@ -430,7 +436,7 @@ export const RelaxationStoryModal: React.FC<RelaxationStoryModalProps> = ({
                 {isGenerating ? (
                   <>
                     <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>Creando cuento tranquilo...</span>
+                    <span>{retryingStatusMsg || 'Creando cuento tranquilo...'}</span>
                   </>
                 ) : (
                   <>
@@ -439,6 +445,12 @@ export const RelaxationStoryModal: React.FC<RelaxationStoryModalProps> = ({
                   </>
                 )}
               </button>
+              {isGenerating && retryingStatusMsg && (
+                <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-[11px] font-bold flex items-center gap-2">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-700 shrink-0" />
+                  <span>{retryingStatusMsg}</span>
+                </div>
+              )}
             </div>
 
             {/* Saved History */}
@@ -495,9 +507,24 @@ export const RelaxationStoryModal: React.FC<RelaxationStoryModalProps> = ({
 
           {/* Right column: Editable Story + Exports */}
           <div className="lg:col-span-7 flex flex-col space-y-3">
+            {isGenerating && retryingStatusMsg && (
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 font-bold flex items-center gap-2">
+                <Loader2 className="w-4 h-4 animate-spin text-amber-700 shrink-0" />
+                <span>{retryingStatusMsg}</span>
+              </div>
+            )}
             {errorMsg && (
-              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 font-semibold">
-                {errorMsg}
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 font-semibold flex flex-wrap items-center justify-between gap-2">
+                <span>{errorMsg}</span>
+                <button
+                  type="button"
+                  onClick={handleGenerate}
+                  disabled={isGenerating}
+                  className="px-3 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-600 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shrink-0"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Reintentar</span>
+                </button>
               </div>
             )}
             {statusMsg && (
