@@ -11,6 +11,7 @@ import {
   getCurrentMonthKeyAndLabel,
   printAutoMonthlyPlanPDF
 } from '../utils/monthlyAutoPlanHelper';
+import { AiErrorDetails, extractAiErrorDisplay } from '../utils/aiRequestHelper';
 import { auth } from '../services/firebase';
 import { formatDateDMY } from '../utils/ageHelper';
 import {
@@ -62,6 +63,7 @@ export const AutoMonthlyMarketingPanel: React.FC<AutoMonthlyMarketingPanelProps>
   const [lastAttemptedMode, setLastAttemptedMode] = useState<'automatico' | 'regenerado'>('automatico');
   const [isSaving, setIsSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorDetails, setErrorDetails] = useState<AiErrorDetails | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
   const autoAttemptedRef = useRef<string | null>(null);
@@ -91,6 +93,7 @@ export const AutoMonthlyMarketingPanel: React.FC<AutoMonthlyMarketingPanelProps>
     setIsGenerating(true);
     setRetryingStatusMsg(null);
     setErrorMsg(null);
+    setErrorDetails(null);
     setStatusMsg(null);
 
     try {
@@ -118,11 +121,12 @@ export const AutoMonthlyMarketingPanel: React.FC<AutoMonthlyMarketingPanelProps>
       );
     } catch (err: unknown) {
       console.error('Error al generar planificación mensual con IA:', err);
-      setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : 'El servicio de IA está con alta demanda, intenta de nuevo en unos minutos'
+      const details = extractAiErrorDisplay(
+        err,
+        'No se pudo generar la planificación mensual automática.'
       );
+      setErrorMsg(details.message);
+      setErrorDetails(details);
     } finally {
       setRetryingStatusMsg(null);
       setIsGenerating(false);
@@ -167,6 +171,7 @@ export const AutoMonthlyMarketingPanel: React.FC<AutoMonthlyMarketingPanelProps>
     if (!draftPlan) return;
     setIsSaving(true);
     setErrorMsg(null);
+    setErrorDetails(null);
     try {
       await onSavePlan({
         ...draftPlan,
@@ -312,20 +317,53 @@ export const AutoMonthlyMarketingPanel: React.FC<AutoMonthlyMarketingPanelProps>
         </div>
       )}
       {errorMsg && (
-        <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
-            <span>{errorMsg}</span>
+        <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+              <span>{errorMsg}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => runGeneration(lastAttemptedMode)}
+              disabled={isGenerating}
+              className="px-3 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-600 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shrink-0"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Reintentar</span>
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={() => runGeneration(lastAttemptedMode)}
-            disabled={isGenerating}
-            className="px-3 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-600 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shrink-0"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-            <span>Reintentar</span>
-          </button>
+          {errorDetails &&
+            (errorDetails.statusCode !== undefined ||
+              errorDetails.code ||
+              errorDetails.technicalMessage) && (
+              <details className="mt-2 pt-2 border-t border-rose-200/80 text-[11px] font-normal text-rose-900">
+                <summary className="cursor-pointer font-bold select-none">
+                  Detalles técnicos
+                  {errorDetails.statusCode !== undefined && (
+                    <span className="ml-1.5 font-mono text-[10px] px-1.5 py-0.5 rounded-sm bg-rose-100 border border-rose-200">
+                      {errorDetails.statusCode === 0 ? 'RED' : `HTTP ${errorDetails.statusCode}`}
+                    </span>
+                  )}
+                </summary>
+                <div className="mt-1.5 space-y-1 font-mono text-[10px] bg-white/80 border border-rose-200 rounded-lg p-2 break-words">
+                  <div>
+                    <strong>Código:</strong>{' '}
+                    {errorDetails.statusCode !== undefined
+                      ? errorDetails.statusCode === 0
+                        ? 'Error de red'
+                        : `HTTP ${errorDetails.statusCode}`
+                      : 'Sin código'}
+                    {errorDetails.code ? ` (${errorDetails.code})` : ''}
+                  </div>
+                  {errorDetails.technicalMessage && (
+                    <div>
+                      <strong>Mensaje original:</strong> {errorDetails.technicalMessage}
+                    </div>
+                  )}
+                </div>
+              </details>
+            )}
         </div>
       )}
       {statusMsg && (

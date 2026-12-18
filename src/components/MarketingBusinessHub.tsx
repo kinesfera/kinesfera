@@ -23,6 +23,7 @@ import {
   generateAutoMonthlyContentPlan,
   getCurrentMonthKeyAndLabel
 } from '../utils/monthlyAutoPlanHelper';
+import { AiClientError } from '../utils/aiRequestHelper';
 import { 
   INITIAL_MONTH1_GOALS, 
   INITIAL_REFERRAL_CONTACTS, 
@@ -140,7 +141,14 @@ export const MarketingBusinessHub: React.FC<MarketingBusinessHubProps> = ({
     })
       .then((plan) => onSaveAutoMonthlyPlan(plan))
       .catch((err) => {
-        console.error('Error en generación automática del plan mensual (MarketingBusinessHub):', err);
+        if (err instanceof AiClientError) {
+          console.error(
+            `Error en generación automática del plan mensual (HTTP ${err.statusCode}, ${err.code}):`,
+            err.technicalMessage
+          );
+        } else {
+          console.error('Error en generación automática del plan mensual (MarketingBusinessHub):', err);
+        }
       });
   }, [hasCurrentMonthAutoPlan, currentMonthMeta.monthKey, currentMonthMeta.monthLabel, onSaveAutoMonthlyPlan, clinicalInsights, autoMonthlyPlans]);
 
