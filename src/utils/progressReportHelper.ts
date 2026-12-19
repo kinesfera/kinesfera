@@ -19,7 +19,7 @@ import {
 } from '../types';
 import { calculatePatientAge, formatDateDMY } from './ageHelper';
 import { evaluateCranialMeasurements, formatDecimalES } from './cranialHelper';
-import { evaluateHINE } from './hineHelper';
+import { evaluateHINE, resolveHineEvaluations } from './hineHelper';
 import { resolveClinicalSPMForDisplay } from './spmScoringHelper';
 import { getSPMQuestions } from '../data/spmQuestionnaires';
 import { extractGuidedPhaseEvidenceForReport, sanitizeGuidedText } from './guidedSessionHelper';
@@ -994,8 +994,13 @@ export function buildProgressReportDraft(params: {
     });
   }
 
-  // 4. HINE (Comparar SOLO si existen >= 2 evaluaciones fechadas distintas)
-  const sortedHineAsc = [...hineHistory]
+  // 4. HINE (Fuente única de verdad: combina hineHistory + evaluations.hineExam si falta fecha)
+  const resolvedHineDesc = resolveHineEvaluations(
+    hineHistory,
+    effectiveEvaluations?.hineExam,
+    effectiveEvaluations?.evaluationDate
+  );
+  const sortedHineAsc = [...resolvedHineDesc]
     .filter(h => h && h.hine)
     .sort((a, b) => parseDateSortable(a.evaluationDate) - parseDateSortable(b.evaluationDate));
 
@@ -1008,8 +1013,17 @@ export function buildProgressReportDraft(params: {
     const prevHineEval = prevHineRec ? evaluateHINE(prevHineRec.hine) : null;
     const currHineEval = evaluateHINE(currHineRec.hine);
 
+    const firstDateTxt = firstHineRec.evaluationDate ? formatDateDMY(firstHineRec.evaluationDate) : 's/f';
+    const prevDateTxt = prevHineRec?.evaluationDate ? formatDateDMY(prevHineRec.evaluationDate) : null;
+    const currDateTxt = currHineRec.evaluationDate ? formatDateDMY(currHineRec.evaluationDate) : 's/f';
+    const dateRangeLabel = prevDateTxt
+      ? `[${firstDateTxt} / ${prevDateTxt} / ${currDateTxt}]`
+      : `[${firstDateTxt} → ${currDateTxt}]`;
+
     if (firstHineEval.hasAnyData && currHineEval.hasAnyData) {
       let hineRowsAdded = 0;
+      let hineComparableRows = 0;
+
       if (firstHineEval.totalScore !== null && currHineEval.totalScore !== null) {
         const deltaGlobal = makeDeltaMeta(
           firstHineEval.totalScore,
@@ -1021,22 +1035,35 @@ export function buildProgressReportDraft(params: {
         rows.push({
           id: 'hine_global',
           domain: 'hine',
-          metricLabel: 'HINE Puntaje Global (/78)',
+          metricLabel: `HINE Puntaje Global (/78) ${dateRangeLabel}`,
           unit: 'pts',
           initialValue: `${firstHineEval.totalScore}/78`,
-          previousValue: prevHineEval?.totalScore !== null && prevHineEval?.totalScore !== undefined ? `${prevHineEval.totalScore}/78` : '—',
+          previousValue: prevHineEval?.totalScore !== null && prevHineEval?.totalScore !== undefined ? `${prevHineEval.totalScore}/78` : (prevHineEval ? 'Incompleto' : '—'),
           currentValue: `${currHineEval.totalScore}/78`,
           ...deltaGlobal
         });
         hineRowsAdded++;
+        hineComparableRows++;
+      } else {
+        rows.push({
+          id: 'hine_global',
+          domain: 'hine',
+          metricLabel: `HINE Puntaje Global (/78) ${dateRangeLabel}`,
+          unit: 'pts',
+          initialValue: firstHineEval.isComplete && firstHineEval.totalScore !== null ? `${firstHineEval.totalScore}/78` : 'Incompleto',
+          previousValue: prevHineEval ? (prevHineEval.isComplete && prevHineEval.totalScore !== null ? `${prevHineEval.totalScore}/78` : 'Incompleto') : '—',
+          currentValue: currHineEval.isComplete && currHineEval.totalScore !== null ? `${currHineEval.totalScore}/78` : 'Incompleto',
+          ...makeDeltaMeta(null, null, null, 'higher-better', ' pts')
+        });
+        hineRowsAdded++;
       }
 
-      const secPairs: Array<{ key: keyof typeof currHineEval.sections; label: string }> = [
-        { key: 'cranialNerves', label: 'HINE Nervios Craneales (/15)' },
-        { key: 'posture', label: 'HINE Postura (/18)' },
-        { key: 'movements', label: 'HINE Movimientos (/6)' },
-        { key: 'tone', label: 'HINE Tono (/24)' },
-        { key: 'reflexesAndReactions', label: 'HINE Reflejos y Reacciones (/15)' }
+      const secPairs: Array<{ key: keyof typeof currHineEval.sections; label: string; max: number }> = [
+        { key: 'cranialNerves', label: 'HINE Nervios Craneales (/15)', max: 15 },
+        { key: 'posture', label: 'HINE Postura (/18)', max: 18 },
+        { key: 'movements', label: 'HINE Movimientos (/6)', max: 6 },
+        { key: 'tone', label: 'HINE Tono (/24)', max: 24 },
+        { key: 'reflexesAndReactions', label: 'HINE Reflejos y Reacciones (/15)', max: 15 }
       ];
 
       const hineChartPts: ProgressChartSeries['points'] = [];
@@ -1049,36 +1076,49 @@ export function buildProgressReportDraft(params: {
           rows.push({
             id: `hine_${String(sp.key)}`,
             domain: 'hine',
-            metricLabel: sp.label,
+            metricLabel: `${sp.label} ${dateRangeLabel}`,
             unit: 'pts',
-            initialValue: `${iVal}`,
-            previousValue: pVal !== null ? `${pVal}` : '—',
-            currentValue: `${cVal}`,
+            initialValue: `${iVal}/${sp.max}`,
+            previousValue: pVal !== null ? `${pVal}/${sp.max}` : (prevHineEval ? 'Incompleto' : '—'),
+            currentValue: `${cVal}/${sp.max}`,
             ...d
           });
           hineRowsAdded++;
+          hineComparableRows++;
           hineChartPts.push({
             label: sp.label.replace('HINE ', '').replace(/ \(\/\d+\)/, ''),
             initialNumeric: iVal,
             previousNumeric: pVal,
             currentNumeric: cVal
           });
+        } else if (firstHineEval.sections[sp.key].answeredCount > 0 || currHineEval.sections[sp.key].answeredCount > 0) {
+          rows.push({
+            id: `hine_${String(sp.key)}`,
+            domain: 'hine',
+            metricLabel: `${sp.label} ${dateRangeLabel}`,
+            unit: 'pts',
+            initialValue: iVal !== null ? `${iVal}/${sp.max}` : 'Incompleto',
+            previousValue: prevHineEval ? (pVal !== null ? `${pVal}/${sp.max}` : 'Incompleto') : '—',
+            currentValue: cVal !== null ? `${cVal}/${sp.max}` : 'Incompleto',
+            ...makeDeltaMeta(null, null, null, 'higher-better', ' pts')
+          });
+          hineRowsAdded++;
         }
       });
 
-      if (hineRowsAdded > 0) {
+      if (hineComparableRows > 0) {
         areaComparisonStatuses.push({
           domainKey: 'hine',
           domainLabel: 'Examen neurológico HINE',
           comparable: true,
-          initialDate: formatDateDMY(firstHineRec.evaluationDate),
-          currentDate: formatDateDMY(currHineRec.evaluationDate),
-          detail: `Comparación entre HINE del ${formatDateDMY(firstHineRec.evaluationDate)} y ${formatDateDMY(currHineRec.evaluationDate)}.`
+          initialDate: firstDateTxt,
+          currentDate: currDateTxt,
+          detail: `Comparación entre HINE del ${firstDateTxt} y ${currDateTxt}.`
         });
         if (charts.length < 4 && hineChartPts.length > 0) {
           charts.push({
             id: 'chart_hine',
-            title: 'Evolución Neurológica HINE: Inicial vs. Actual',
+            title: `Evolución Neurológica HINE (${firstDateTxt} vs. ${currDateTxt})`,
             chartType: 'bar',
             unit: 'pts',
             higherIsBetter: true,
@@ -1092,7 +1132,9 @@ export function buildProgressReportDraft(params: {
           domainKey: 'hine',
           domainLabel: 'Examen neurológico HINE',
           comparable: false,
-          detail: 'Registros HINE incompletos; no hay puntaje comparable en ambos momentos (Sin datos).'
+          detail: hineRowsAdded > 0
+            ? `Registros HINE incompletos (${firstDateTxt} y ${currDateTxt}); se muestra «Incompleto» en las áreas sin los ítems requeridos.`
+            : 'Registros HINE incompletos; no hay puntaje comparable en ambos momentos (Sin datos).'
         });
       }
     } else {
@@ -1104,13 +1146,13 @@ export function buildProgressReportDraft(params: {
       });
     }
   } else {
-    const singleHine = sortedHineAsc[0] || (effectiveEvaluations?.hineExam ? { evaluationDate: effectiveEvaluations.evaluationDate } : null);
+    const singleHine = sortedHineAsc[0] || null;
     areaComparisonStatuses.push({
       domainKey: 'hine',
       domainLabel: 'Examen neurológico HINE',
       comparable: false,
       detail: singleHine
-        ? `Solo existe 1 registro HINE (${formatDateDMY(singleHine.evaluationDate || '') || 'fecha s/r'}); falta reevaluación para comparar (Sin datos).`
+        ? `Solo existe 1 registro HINE (${singleHine.evaluationDate ? formatDateDMY(singleHine.evaluationDate) : 'fecha s/r'}); falta reevaluación para comparar (Sin datos).`
         : 'Sin datos'
     });
   }

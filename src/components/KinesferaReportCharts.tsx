@@ -358,18 +358,21 @@ export const CervicalRomBarsChart: React.FC<CervicalRomProps> = ({ cranial, clas
 // ============================================================================
 interface HineEvaluationChartProps {
   hine: HammersmithHINE;
+  evaluationDate?: string;
   history?: HineEvaluationRecord[];
   className?: string;
 }
 
 export const HineEvaluationChart: React.FC<HineEvaluationChartProps> = ({
   hine,
+  evaluationDate,
   history = [],
   className = ''
 }) => {
   const summary = evaluateHINE(hine);
   if (!summary.hasAnyData && history.length === 0) return null;
 
+  const displayDate = (evaluationDate || hine.evaluationDate || '').slice(0, 10);
   const sortedHistory = [...history].sort((a, b) =>
     (a.evaluationDate || '').localeCompare(b.evaluationDate || '')
   );
@@ -383,6 +386,7 @@ export const HineEvaluationChart: React.FC<HineEvaluationChartProps> = ({
           </h4>
           <p className="text-[11px] text-slate-500">
             Puntaje máximo oficial: 78 puntos (26 ítems). Se muestra «Incompleto» si falta algún ítem.
+            {displayDate ? ` · Evaluación del ${formatDateDMY(displayDate)}` : ''}
           </p>
         </div>
         <span className={`text-xs font-black px-3 py-1 rounded-full border ${
@@ -397,8 +401,9 @@ export const HineEvaluationChart: React.FC<HineEvaluationChartProps> = ({
       {/* Barras de desempeño por dominio */}
       <div className="space-y-2.5">
         {summary.sectionList.map((sec) => {
-          const valForWidth = sec.score ?? sec.partialSum ?? 0;
-          const pct = Math.min(100, Math.round((valForWidth / sec.maxScore) * 100));
+          const pct = sec.isComplete && sec.score !== null
+            ? Math.min(100, Math.round((sec.score / sec.maxScore) * 100))
+            : 0;
           return (
             <div key={sec.key} className="space-y-1 text-xs">
               <div className="flex items-center justify-between">
@@ -409,12 +414,12 @@ export const HineEvaluationChart: React.FC<HineEvaluationChartProps> = ({
                   {sec.displayBadge}
                 </span>
               </div>
-              <div className="w-full h-3 bg-slate-100 rounded-full overflow-hidden border border-slate-200">
-                {sec.answeredCount > 0 && (
+              <div className={`w-full h-3 rounded-full overflow-hidden border ${
+                sec.isComplete ? 'bg-slate-100 border-slate-200' : 'bg-amber-50/70 border-dashed border-amber-300'
+              }`}>
+                {sec.isComplete && sec.score !== null && (
                   <div
-                    className={`h-full rounded-full transition-all duration-300 ${
-                      sec.isComplete ? 'bg-indigo-600' : 'bg-amber-400'
-                    }`}
+                    className="h-full rounded-full transition-all duration-300 bg-indigo-600"
                     style={{ width: `${pct}%` }}
                   />
                 )}
@@ -436,13 +441,13 @@ export const HineEvaluationChart: React.FC<HineEvaluationChartProps> = ({
               return (
                 <div key={rec.id} className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
                   <span className="text-[10px] font-bold text-slate-500 block">
-                    {formatDateDMY(rec.evaluationDate)}
+                    {rec.evaluationDate ? formatDateDMY(rec.evaluationDate) : 'Sin fecha'}
                   </span>
-                  <strong className="text-sm font-mono text-indigo-900">
+                  <strong className={`text-sm font-mono ${recSum.isComplete ? 'text-indigo-900' : 'text-amber-700'}`}>
                     {recSum.displayTotal}
                   </strong>
                   <span className="block text-[10px] font-semibold text-slate-600">
-                    {recSum.riskLabel}
+                    {recSum.isComplete ? recSum.riskLabel : `Incompleto (${recSum.answeredItems}/26)`}
                   </span>
                 </div>
               );

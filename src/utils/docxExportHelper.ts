@@ -44,6 +44,7 @@ import {
   evaluateHINE,
   explainHineItemScore,
   getHineItemNumericScore,
+  resolveHineEvaluations,
   HINE_SECTIONS
 } from './hineHelper';
 import { sanitizeFamilyLanguage } from './progressReportHelper';
@@ -1871,33 +1872,31 @@ function buildComprehensiveCharts(report: ComprehensiveReport, hineHistory: Hine
     });
   }
 
-  const hine = evalData?.hineExam || hineHistory[0]?.hine;
-  if (hine) {
-    const sorted = [...hineHistory].sort((a, b) => a.evaluationDate.localeCompare(b.evaluationDate));
-    if (sorted.length >= 2) {
-      const firstHine = evaluateHINE(sorted[0].hine);
-      const lastHine = evaluateHINE(sorted[sorted.length - 1].hine);
-      const firstScore = firstHine.totalScore ?? firstHine.partialSum;
-      const lastScore = lastHine.totalScore ?? lastHine.partialSum;
-      if (firstScore !== null && lastScore !== null) {
-        charts.push({
-          id: 'comp_hine',
-          title: 'Evolución Puntaje Global HINE (/78 pts)',
-          chartType: 'line',
-          unit: 'pts',
-          higherIsBetter: true,
-          points: sorted.map(rec => {
-            const evalRec = evaluateHINE(rec.hine);
-            return {
-              label: formatDateDMY(rec.evaluationDate),
-              initialNumeric: firstScore,
-              currentNumeric: evalRec.totalScore ?? evalRec.partialSum
-            };
-          }),
-          parentExplanation:
-            'Resume el puntaje global del Examen Neurológico Infantil de Hammersmith (máximo 78 puntos). Un puntaje mayor refleja maduración neurológica y postural favorable.'
-        });
-      }
+  const resolvedHine = resolveHineEvaluations(hineHistory, evalData?.hineExam, evalData?.evaluationDate);
+  const completeHineAsc = [...resolvedHine]
+    .filter(rec => evaluateHINE(rec.hine).isComplete)
+    .sort((a, b) => (a.evaluationDate || '').localeCompare(b.evaluationDate || ''));
+  if (completeHineAsc.length >= 2) {
+    const firstHine = evaluateHINE(completeHineAsc[0].hine);
+    const firstScore = firstHine.totalScore;
+    if (firstScore !== null) {
+      charts.push({
+        id: 'comp_hine',
+        title: 'Evolución Puntaje Global HINE (/78 pts)',
+        chartType: 'line',
+        unit: 'pts',
+        higherIsBetter: true,
+        points: completeHineAsc.map(rec => {
+          const evalRec = evaluateHINE(rec.hine);
+          return {
+            label: rec.evaluationDate ? formatDateDMY(rec.evaluationDate) : 'Sin fecha',
+            initialNumeric: firstScore,
+            currentNumeric: evalRec.totalScore
+          };
+        }),
+        parentExplanation:
+          'Resume el puntaje global del Examen Neurológico Infantil de Hammersmith (máximo 78 puntos). Solo incluye evaluaciones completas.'
+      });
     }
   }
 
@@ -1929,7 +1928,8 @@ export async function buildComprehensiveReportDocxDocument(
   includeContactDetails = false,
   externalSpmEval: SPMEvaluationRecord | null = null,
   hineHistory: HineEvaluationRecord[] = [],
-  familyRelationOverride?: FamilyObservationRelationSection
+  familyRelationOverride?: FamilyObservationRelationSection,
+  selectedHineId?: string
 ): Promise<{ doc: Document; filename: string }> {
   const branding = getCompanyBranding();
   const { anamnesis, evaluations } = report;
@@ -1940,7 +1940,12 @@ export async function buildComprehensiveReportDocxDocument(
   const earlyObs = anamnesis?.earlyInfantObservation;
   const psychomotor = evaluations?.psychomotorObservation;
   const criticalComm = evaluations?.criticalCommunication;
-  const hine = evaluations?.hineExam || hineHistory[0]?.hine;
+  const resolvedHineList = resolveHineEvaluations(hineHistory, evaluations?.hineExam, evaluations?.evaluationDate);
+  const selectedHineRecord =
+    (selectedHineId ? resolvedHineList.find(r => r.id === selectedHineId) : undefined) ||
+    resolvedHineList[0] ||
+    null;
+  const hine = selectedHineRecord?.hine;
   const hineSummary = hine ? evaluateHINE(hine) : null;
   const spm = evaluations?.spmSensoryMeasure;
   const bpm = evaluations?.daFonsecaBpm;
@@ -2356,9 +2361,12 @@ export async function buildComprehensiveReportDocxDocument(
   }
 
   if (hine && hineSummary && hineSummary.hasAnyData) {
+    const hineDateLabel = selectedHineRecord?.evaluationDate
+      ? ` · Fecha: ${formatDateDMY(selectedHineRecord.evaluationDate)}`
+      : '';
     children.push(
       makeSubHeading(
-        `Examen Neurológico Infantil de Hammersmith (HINE: ${hineSummary.displayTotal} pts · ${hineSummary.riskLabel})`
+        `Examen Neurológico Infantil de Hammersmith (HINE: ${hineSummary.displayTotal} · ${hineSummary.riskLabel}${hineDateLabel})`
       )
     );
     children.push(
@@ -2371,7 +2379,7 @@ export async function buildComprehensiveReportDocxDocument(
       const secSum = hineSummary.sections[sec.key];
       const itemType = sec.key === 'tone' ? 'tone' : sec.key === 'reflexesAndReactions' ? 'reflex' : 'normal';
       const detail = sec.items
-        .map(item => `• ${item.label}: ${explainHineItemScore(getHineItemNumericScore(hine, item.key), itemType)}`)
+        .map(item => `• ${item.label}: ${explainHineItemScore(getHineItemNumericScore(hine, item.key), itemType, item.key)}`)
         .join('\n');
       return new TableRow({
         cantSplit: true,
@@ -2827,14 +2835,16 @@ export async function downloadComprehensiveReportAsDocx(
   includeContactDetails = false,
   externalSpmEval: SPMEvaluationRecord | null = null,
   hineHistory: HineEvaluationRecord[] = [],
-  familyRelationOverride?: FamilyObservationRelationSection
+  familyRelationOverride?: FamilyObservationRelationSection,
+  selectedHineId?: string
 ): Promise<string> {
   const { doc, filename } = await buildComprehensiveReportDocxDocument(
     report,
     includeContactDetails,
     externalSpmEval,
     hineHistory,
-    familyRelationOverride
+    familyRelationOverride,
+    selectedHineId
   );
   const blob = await Packer.toBlob(doc);
   triggerBrowserDownload(blob, filename);

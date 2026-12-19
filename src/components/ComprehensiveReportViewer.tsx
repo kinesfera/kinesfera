@@ -29,6 +29,7 @@ import { CriticalCommunicationTable } from './CriticalCommunicationTable';
 import { communicationSkillsService } from '../services/communicationSkillsService';
 import { spmEvaluationService, isSPMEvaluationPopulated } from '../services/spmEvaluationService';
 import { loadHineEvaluationsForPatient } from '../services/hineEvaluationService';
+import { resolveHineEvaluations, evaluateHINE } from '../utils/hineHelper';
 import { 
   CranialSymmetryBarsChart,
   CranialDifferenceLineChart,
@@ -121,6 +122,7 @@ export const ComprehensiveReportViewer: React.FC<ComprehensiveReportViewerProps>
   const [spmEval, setSpmEval] = useState<SPMEvaluationRecord | null>(null);
   const [allSpmRecords, setAllSpmRecords] = useState<SPMEvaluationRecord[]>([]);
   const [hineHistory, setHineHistory] = useState<HineEvaluationRecord[]>([]);
+  const [selectedHineId, setSelectedHineId] = useState<string>('');
 
   // Editable Family vs Observation Relation state
   const [isEditingRelation, setIsEditingRelation] = useState(false);
@@ -165,6 +167,25 @@ export const ComprehensiveReportViewer: React.FC<ComprehensiveReportViewerProps>
       if (isMounted) setHineHistory(list);
     }).catch(() => {});
     return () => { isMounted = false; };
+  }, [report.patientId]);
+
+  const resolvedHineList = React.useMemo(
+    () => resolveHineEvaluations(hineHistory, evalData?.hineExam, evalData?.evaluationDate),
+    [hineHistory, evalData?.hineExam, evalData?.evaluationDate]
+  );
+
+  // Default to the most recent HINE evaluation whenever patient or list changes
+  const activeHineRecord = React.useMemo(() => {
+    if (resolvedHineList.length === 0) return null;
+    if (selectedHineId) {
+      const match = resolvedHineList.find(r => r.id === selectedHineId);
+      if (match) return match;
+    }
+    return resolvedHineList[0];
+  }, [resolvedHineList, selectedHineId]);
+
+  useEffect(() => {
+    setSelectedHineId('');
   }, [report.patientId]);
 
   const spmDisplayNormalized = React.useMemo(
@@ -263,7 +284,13 @@ export const ComprehensiveReportViewer: React.FC<ComprehensiveReportViewerProps>
         ? { ...report.evaluations, familyObservationRelation: familyRelationDraft }
         : report.evaluations
     };
-    downloadReportAsWord(reportToExport, includeContactDetails, spmEval, hineHistory);
+    downloadReportAsWord(
+      reportToExport,
+      includeContactDetails,
+      spmEval,
+      resolvedHineList,
+      activeHineRecord?.id
+    );
   };
 
   const handleDownloadWordDocx = async () => {
@@ -280,8 +307,9 @@ export const ComprehensiveReportViewer: React.FC<ComprehensiveReportViewerProps>
         reportToExport,
         includeContactDetails,
         spmEval,
-        hineHistory,
-        familyRelationDraft
+        resolvedHineList,
+        familyRelationDraft,
+        activeHineRecord?.id
       );
     } finally {
       setExportingDocx(false);
@@ -709,12 +737,47 @@ export const ComprehensiveReportViewer: React.FC<ComprehensiveReportViewerProps>
             Valoración prioritaria del control motor, tono muscular, equilibrio vestibular, propiocepción y respuesta a estímulos con evolución Inicial, Intermedia, Final y Cambio (▲/▼).
           </p>
 
+          {resolvedHineList.length > 0 && activeHineRecord && (
+            <div className="bg-indigo-50 border border-indigo-200 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 text-indigo-950">
+                <Calendar className="w-4 h-4 text-indigo-600 shrink-0" />
+                <span className="font-bold">Evaluación HINE mostrada:</span>
+                {resolvedHineList.length === 1 && (
+                  <span className="font-mono font-semibold">
+                    {activeHineRecord.evaluationDate ? formatDateDMY(activeHineRecord.evaluationDate) : 'Sin fecha'} · {evaluateHINE(activeHineRecord.hine).displayStatus}
+                  </span>
+                )}
+              </div>
+              {resolvedHineList.length > 1 && (
+                <select
+                  value={activeHineRecord.id}
+                  onChange={e => setSelectedHineId(e.target.value)}
+                  className="bg-white border border-indigo-300 rounded-lg px-2.5 py-1 text-xs font-semibold text-indigo-950 focus:ring-2 focus:ring-indigo-400 outline-hidden"
+                >
+                  {resolvedHineList.map((rec, idx) => {
+                    const recSum = evaluateHINE(rec.hine);
+                    const dateTxt = rec.evaluationDate ? formatDateDMY(rec.evaluationDate) : 'Sin fecha';
+                    return (
+                      <option key={rec.id} value={rec.id}>
+                        {dateTxt}{idx === 0 ? ' (Más reciente)' : ''} — {recSum.displayStatus}
+                      </option>
+                    );
+                  })}
+                </select>
+              )}
+            </div>
+          )}
+
           <KinesferaClinicalTables
             cranial={cranial}
             anamnesis={anam}
             evaluations={evalData}
             patientName={report.patientName}
             isBaby={isBaby}
+            selectedHine={activeHineRecord?.hine ?? null}
+            selectedHineDate={activeHineRecord?.evaluationDate}
+            selectedHineSource={activeHineRecord?.source}
+            hineHistory={resolvedHineList}
           />
 
           {/* COMPLEMENTO FUNCIONAL SECUNDARIO: HABILIDADES DE COMUNICACIÓN (Omitido en lactantes y cuando no se ha realizado) */}
@@ -750,10 +813,11 @@ export const ComprehensiveReportViewer: React.FC<ComprehensiveReportViewerProps>
                 <CranialSymmetryBarsChart cranial={cranial} />
                 <CranialDifferenceLineChart cranial={cranial} />
                 <CephalicIndexChart cranial={cranial} />
-                {(evalData?.hineExam || hineHistory.length > 0) && (
+                {activeHineRecord && (
                   <HineEvaluationChart
-                    hine={evalData?.hineExam || hineHistory[0].hine}
-                    history={hineHistory}
+                    hine={activeHineRecord.hine}
+                    evaluationDate={activeHineRecord.evaluationDate}
+                    history={resolvedHineList}
                   />
                 )}
                 {cranial.cervicalRomLeftDegInitial !== undefined || cranial.cervicalRomRightDegInitial !== undefined ? (
@@ -764,10 +828,11 @@ export const ComprehensiveReportViewer: React.FC<ComprehensiveReportViewerProps>
               </>
             ) : (
               <>
-                {(isBaby && (evalData?.hineExam || hineHistory.length > 0)) && (
+                {(isBaby && activeHineRecord) && (
                   <HineEvaluationChart
-                    hine={evalData?.hineExam || hineHistory[0].hine}
-                    history={hineHistory}
+                    hine={activeHineRecord.hine}
+                    evaluationDate={activeHineRecord.evaluationDate}
+                    history={resolvedHineList}
                   />
                 )}
 

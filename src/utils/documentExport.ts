@@ -10,6 +10,7 @@ import {
   evaluateHINE,
   getHineItemNumericScore,
   explainHineItemScore,
+  resolveHineEvaluations,
   HINE_SECTIONS
 } from './hineHelper';
 import { 
@@ -28,7 +29,8 @@ export function downloadReportAsWord(
   report: ComprehensiveReport,
   includeContactDetails: boolean = false,
   externalSpmEval: SPMEvaluationRecord | null = null,
-  hineHistory: HineEvaluationRecord[] = []
+  hineHistory: HineEvaluationRecord[] = [],
+  selectedHineId?: string
 ) {
   const { anamnesis, evaluations } = report;
   const cranial = anamnesis?.cranialMeasurements;
@@ -36,7 +38,12 @@ export function downloadReportAsWord(
   const earlyObs = anamnesis?.earlyInfantObservation;
   const psychomotor = evaluations?.psychomotorObservation;
   const criticalComm = evaluations?.criticalCommunication;
-  const hine = evaluations?.hineExam || hineHistory[0]?.hine;
+  const resolvedHineList = resolveHineEvaluations(hineHistory, evaluations?.hineExam, evaluations?.evaluationDate);
+  const selectedHineRecord =
+    (selectedHineId ? resolvedHineList.find(r => r.id === selectedHineId) : undefined) ||
+    resolvedHineList[0] ||
+    null;
+  const hine = selectedHineRecord?.hine;
   const hineSummary = hine ? evaluateHINE(hine) : null;
   const spm = evaluations?.spmSensoryMeasure;
   const bpm = evaluations?.daFonsecaBpm;
@@ -425,8 +432,8 @@ export function downloadReportAsWord(
         <tr>
           <th width="35%">Puntaje Global y Significado Clínico</th>
           <td width="65%">
-            <strong>${hineSummary.displayTotal} puntos</strong> | Clasificación: <strong>${hineSummary.riskLabel}</strong> (${hineSummary.answeredItems}/26 ítems evaluados)<br>
-            ${hine.evaluationDate ? `<span>Fecha de evaluación: <strong>${formatDateDMY(hine.evaluationDate)}</strong></span><br>` : ''}
+            <strong>${hineSummary.displayTotal}</strong> | Clasificación: <strong>${hineSummary.riskLabel}</strong> (${hineSummary.answeredItems}/26 ítems registrados)<br>
+            ${selectedHineRecord?.evaluationDate ? `<span>Fecha de evaluación: <strong>${formatDateDMY(selectedHineRecord.evaluationDate)}</strong></span><br>` : ''}
             <em>Significado: ${hineSummary.clinicalMeaning}</em>
           </td>
         </tr>
@@ -439,27 +446,27 @@ export function downloadReportAsWord(
           <td>
             ${sec.items.map(item => {
               const val = getHineItemNumericScore(hine, item.key);
-              return `• ${item.label}: <strong>${explainHineItemScore(val, itemType)}</strong>`;
+              return `• ${item.label}: <strong>${explainHineItemScore(val, itemType, item.key)}</strong>`;
             }).join('<br>')}
           </td>
         </tr>`;
         }).join('')}
-        ${(hine.motorHeadControl || hine.motorMilestones) ? `
+        ${(hine.motorHeadControl || hine.motorSitting || hine.motorVoluntaryGrasp || hine.motorSupineKicking || hine.motorRolling || hine.motorCrawling || hine.motorStanding || hine.motorWalking || hine.motorMilestones) ? `
         <tr>
           <th>Sección 2: Hitos Motores Observados</th>
           <td>
-            • Control cabeza: ${hine.motorHeadControl || hine.motorMilestones?.headControl || '-'} | • Sedente: ${hine.motorSitting || hine.motorMilestones?.sitting || '-'}<br>
-            • Agarre voluntario: ${hine.motorVoluntaryGrasp || hine.motorMilestones?.voluntaryGrasp || '-'} | • Patada en supino: ${hine.motorSupineKicking || hine.motorMilestones?.supineKicking || '-'}<br>
-            • Giros: ${hine.motorRolling || hine.motorMilestones?.rolling || '-'} | • Gateo: ${hine.motorCrawling || hine.motorMilestones?.crawling || '-'}<br>
-            • De pie: ${hine.motorStanding || hine.motorMilestones?.standing || '-'} | • Caminando: ${hine.motorWalking || hine.motorMilestones?.walking || '-'}
+            • Control cabeza: ${hine.motorHeadControl || hine.motorMilestones?.headControl || 'Sin registrar'} | • Sedente: ${hine.motorSitting || hine.motorMilestones?.sitting || 'Sin registrar'}<br>
+            • Agarre voluntario: ${hine.motorVoluntaryGrasp || hine.motorMilestones?.voluntaryGrasp || 'Sin registrar'} | • Patada en supino: ${hine.motorSupineKicking || hine.motorMilestones?.supineKicking || 'Sin registrar'}<br>
+            • Giros: ${hine.motorRolling || hine.motorMilestones?.rolling || 'Sin registrar'} | • Gateo: ${hine.motorCrawling || hine.motorMilestones?.crawling || 'Sin registrar'}<br>
+            • De pie: ${hine.motorStanding || hine.motorMilestones?.standing || 'Sin registrar'} | • Caminando: ${hine.motorWalking || hine.motorMilestones?.walking || 'Sin registrar'}
           </td>
         </tr>
         ` : ''}
-        ${(hine.behaviorConsciousState !== undefined || hine.behavior) ? `
+        ${(hine.behaviorConsciousState !== undefined || hine.behaviorEmotionalState !== undefined || hine.behaviorSocialOrientation !== undefined || hine.behavior) ? `
         <tr>
           <th>Sección 3: Comportamiento y Alerta (1-6)</th>
           <td>
-            Estado Consciente: <strong>${hine.behaviorConsciousState ?? hine.behavior?.consciousState ?? '-'}/6</strong> | Estado Emocional: <strong>${hine.behaviorEmotionalState ?? hine.behavior?.emotionalState ?? '-'}/6</strong> | Orientación Social: <strong>${hine.behaviorSocialOrientation ?? hine.behavior?.socialOrientation ?? '-'}/6</strong>
+            Estado Consciente: <strong>${hine.behaviorConsciousState ?? hine.behavior?.consciousState ?? 'Sin registrar'}${hine.behaviorConsciousState !== undefined || hine.behavior?.consciousState !== undefined ? '/6' : ''}</strong> | Estado Emocional: <strong>${hine.behaviorEmotionalState ?? hine.behavior?.emotionalState ?? 'Sin registrar'}${hine.behaviorEmotionalState !== undefined || hine.behavior?.emotionalState !== undefined ? '/6' : ''}</strong> | Orientación Social: <strong>${hine.behaviorSocialOrientation ?? hine.behavior?.socialOrientation ?? 'Sin registrar'}${hine.behaviorSocialOrientation !== undefined || hine.behavior?.socialOrientation !== undefined ? '/6' : ''}</strong>
           </td>
         </tr>
         ` : ''}
@@ -469,13 +476,13 @@ export function downloadReportAsWord(
           <td>${hine.observations || hine.clinicalObservations}</td>
         </tr>
         ` : ''}
-        ${hineHistory.length > 1 ? `
+        ${resolvedHineList.length > 1 ? `
         <tr>
           <th>Evolución HINE por Fecha</th>
           <td>
-            ${hineHistory.map(rec => {
+            ${resolvedHineList.map(rec => {
               const s = evaluateHINE(rec.hine);
-              return `• ${formatDateDMY(rec.evaluationDate)}: <strong>${s.displayTotal}</strong> (${s.riskLabel})`;
+              return `• ${rec.evaluationDate ? formatDateDMY(rec.evaluationDate) : 'Sin fecha'}: <strong>${s.displayTotal}</strong> (${s.riskLabel})`;
             }).join('<br>')}
           </td>
         </tr>

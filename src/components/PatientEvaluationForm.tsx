@@ -34,7 +34,7 @@ import {
   classifyPlagiocephalySeverity, 
   formatDecimalES 
 } from '../utils/cranialHelper';
-import { evaluateHINE, getHineItemNumericScore } from '../utils/hineHelper';
+import { evaluateHINE, getHineItemNumericScore, resolveHineEvaluations } from '../utils/hineHelper';
 import { loadHineEvaluationsForPatient, saveHineEvaluation } from '../services/hineEvaluationService';
 import { spmEvaluationService, isSPMEvaluationPopulated } from '../services/spmEvaluationService';
 import { 
@@ -310,6 +310,7 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
   const [hineLateralTilting, setHineLateralTilting] = useState<number | undefined>(undefined);
   const [hineForwardParachute, setHineForwardParachute] = useState<number | undefined>(undefined);
   const [hineTendonReflexes, setHineTendonReflexes] = useState<number | undefined>(undefined);
+  const [hineAsymmetriesCount, setHineAsymmetriesCount] = useState<number | undefined>(undefined);
   const [hineObservations, setHineObservations] = useState('');
 
   // Hitos Motores HINE (Sección 2)
@@ -383,6 +384,7 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
         emotionalState: hineBehaviorEmotional,
         socialOrientation: hineBehaviorSocial
       },
+      asymmetriesCount: hineAsymmetriesCount,
       observations: hineObservations,
       clinicalObservations: hineObservations
     };
@@ -704,6 +706,7 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
       setHineBehaviorConscious(undefined);
       setHineBehaviorEmotional(undefined);
       setHineBehaviorSocial(undefined);
+      setHineAsymmetriesCount(undefined);
       setHineObservations('');
       return;
     }
@@ -751,6 +754,7 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
     setHineBehaviorConscious(h.behaviorConsciousState ?? h.behavior?.consciousState ?? undefined);
     setHineBehaviorEmotional(h.behaviorEmotionalState ?? h.behavior?.emotionalState ?? undefined);
     setHineBehaviorSocial(h.behaviorSocialOrientation ?? h.behavior?.socialOrientation ?? undefined);
+    setHineAsymmetriesCount(h.asymmetriesCount ?? h.asymmetryCount ?? undefined);
     setHineObservations(h.observations || h.clinicalObservations || '');
   }, []);
 
@@ -991,8 +995,9 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
       .then((records) => {
         if (!activeLoad || loadedPatientIdRef.current !== loadingPatientId) return;
         setSavedHineHistory(records);
-        if (!e?.hineExam && records.length > 0) {
-          applyHineToFormState(records[0].hine, records[0].evaluationDate);
+        const resolved = resolveHineEvaluations(records, e?.hineExam, e?.evaluationDate);
+        if (resolved.length > 0) {
+          applyHineToFormState(resolved[0].hine, resolved[0].evaluationDate);
         }
       })
       .catch(() => {
@@ -1311,7 +1316,7 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
       sensoryProfile: 'Evaluado mediante SPM-2',
       patientAgeCategory: ageDecision,
       followsCommands: followsCommandsDecision,
-      hineExam: ageDecision === 'menor_2_anos' && hineHasData ? hinePayload : undefined,
+      hineExam: ageDecision === 'menor_2_anos' && hineHasData ? hinePayload : evaluationsData[patientId]?.hineExam,
       psychomotorObservation: (ageDecision === 'mayor_2_anos' && !followsCommandsDecision) ? {
         movementsFrequent: arnaizMovementsFrequent,
         movementsQuality: arnaizMovementsQuality,
@@ -1890,7 +1895,7 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
         sensoryProfile: 'Evaluado mediante SPM-2',
         patientAgeCategory: ageDecision,
         followsCommands: followsCommandsDecision,
-        hineExam: ageDecision === 'menor_2_anos' && hineHasData ? hinePayload : undefined,
+        hineExam: ageDecision === 'menor_2_anos' && hineHasData ? hinePayload : evaluationsData[currentPatient.id]?.hineExam,
         psychomotorObservation: (ageDecision === 'mayor_2_anos' && !followsCommandsDecision) ? {
           movementsFrequent: arnaizMovementsFrequent,
           movementsQuality: arnaizMovementsQuality,
@@ -3932,11 +3937,28 @@ export const PatientEvaluationForm: React.FC<PatientEvaluationFormProps> = ({
                 </div>
               </div>
 
-              {/* Observaciones HINE */}
-              <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-2">
-                <label className="font-bold text-slate-800 block text-xs">
-                  Observaciones Clínicas y Asimetrías del Examen HINE:
-                </label>
+              {/* Observaciones y Asimetrías HINE */}
+              <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <label className="font-bold text-slate-800 block text-xs">
+                    Observaciones Clínicas y Asimetrías del Examen HINE:
+                  </label>
+                  <div className="flex items-center gap-2 text-xs">
+                    <label htmlFor="hine-asym-count" className="font-semibold text-slate-700 whitespace-nowrap">
+                      Cantidad de asimetrías:
+                    </label>
+                    <input
+                      id="hine-asym-count"
+                      type="number"
+                      min={0}
+                      max={26}
+                      value={hineAsymmetriesCount ?? ''}
+                      onChange={e => setHineAsymmetriesCount(e.target.value === '' ? undefined : Math.max(0, Number(e.target.value)))}
+                      placeholder="Sin registrar"
+                      className="w-28 px-2.5 py-1 bg-white border border-slate-300 rounded-lg text-xs font-mono focus:ring-2 focus:ring-sky-500 outline-hidden"
+                    />
+                  </div>
+                </div>
                 <textarea
                   rows={3}
                   value={hineObservations}

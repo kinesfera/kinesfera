@@ -1,13 +1,16 @@
-import React from 'react';
-import { CranialMeasurements, PatientAnamnesis, ClinicalEvaluations } from '../types';
+import React, { useState } from 'react';
+import { CranialMeasurements, PatientAnamnesis, ClinicalEvaluations, HammersmithHINE, HineEvaluationRecord } from '../types';
 import { evaluateCranialMeasurements, formatDecimalES } from '../utils/cranialHelper';
+import { formatDateDMY } from '../utils/ageHelper';
 import {
   evaluateHINE,
   getHineItemNumericScore,
   explainHineItemScore,
+  getHineMotorMilestonesList,
+  getHineBehaviorList,
   HINE_SECTIONS
 } from '../utils/hineHelper';
-import { ArrowDown, ArrowUp } from 'lucide-react';
+import { ArrowDown, ArrowUp, ChevronDown, ChevronRight } from 'lucide-react';
 
 interface KinesferaClinicalTablesProps {
   cranial?: CranialMeasurements;
@@ -16,6 +19,10 @@ interface KinesferaClinicalTablesProps {
   patientName?: string;
   className?: string;
   isBaby?: boolean;
+  selectedHine?: HammersmithHINE | null;
+  selectedHineDate?: string;
+  selectedHineSource?: 'hineEvaluations' | 'evaluation';
+  hineHistory?: HineEvaluationRecord[];
 }
 
 export const KinesferaClinicalTables: React.FC<KinesferaClinicalTablesProps> = ({
@@ -24,10 +31,18 @@ export const KinesferaClinicalTables: React.FC<KinesferaClinicalTablesProps> = (
   evaluations,
   patientName = 'el usuario/a',
   className = '',
-  isBaby = false
+  isBaby = false,
+  selectedHine,
+  selectedHineDate,
+  selectedHineSource,
+  hineHistory = []
 }) => {
-  // If no cranial measurements and no psychomotor data, omit cleanly
-  if (!cranial && !evaluations) return null;
+  const [showHineVerification, setShowHineVerification] = useState(false);
+  const activeHine = selectedHine !== undefined ? selectedHine : evaluations?.hineExam;
+  const activeHineDate = (selectedHineDate || activeHine?.evaluationDate || evaluations?.evaluationDate || '').slice(0, 10);
+
+  // If no cranial measurements, no evaluations, and no resolved HINE, omit cleanly
+  if (!cranial && !evaluations && !activeHine) return null;
 
   const initCranial = evaluateCranialMeasurements(cranial, 'initial');
   const interCranial = evaluateCranialMeasurements(cranial, 'intermediate');
@@ -238,10 +253,16 @@ export const KinesferaClinicalTables: React.FC<KinesferaClinicalTablesProps> = (
       {/* =========================================================================
           TABLA HINE: EXAMEN NEUROLÓGICO INFANTIL DE HAMMERSMITH (26 ÍTEMS / 78 PTS)
          ========================================================================= */}
-      {evaluations?.hineExam && (() => {
-        const h = evaluations.hineExam;
+      {activeHine && (() => {
+        const h = activeHine;
         const summary = evaluateHINE(h);
+        if (!summary.hasAnyData) return null;
+        const hasAsymCount = h.asymmetriesCount !== undefined || h.asymmetryCount !== undefined;
         const asym = h.asymmetriesCount ?? h.asymmetryCount ?? 0;
+        const motorMilestones = getHineMotorMilestonesList(h);
+        const behaviorItems = getHineBehaviorList(h);
+        const obsText = (h.observations || h.clinicalObservations || '').trim();
+        const asymNotes = (h.asymmetriesNotes || '').trim();
 
         return (
           <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs space-y-0">
@@ -252,6 +273,7 @@ export const KinesferaClinicalTables: React.FC<KinesferaClinicalTablesProps> = (
                 </h4>
                 <p className="text-[10px] text-indigo-200">
                   Evaluación neuromotora estandarizada (5 pares craneales, 6 postura, 2 movimientos, 8 tono, 5 reflejos)
+                  {activeHineDate ? ` · Fecha: ${formatDateDMY(activeHineDate)}` : ''}
                 </p>
               </div>
               <span className={`text-xs font-black px-3 py-1 rounded-full shadow-2xs ${
@@ -265,11 +287,11 @@ export const KinesferaClinicalTables: React.FC<KinesferaClinicalTablesProps> = (
             <div className="p-3.5 bg-indigo-50/70 border-b border-indigo-100 text-xs text-indigo-950 space-y-1">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <strong>
-                  Interpretación Global ({summary.displayTotal} · {summary.answeredItems}/26 ítems evaluados
-                  {asym > 0 ? ` · ${asym} asimetría(s)` : ' · Sin asimetrías'}):
+                  Interpretación Global ({summary.displayTotal} · {summary.answeredItems}/26 ítems registrados
+                  {hasAsymCount && asym > 0 ? ` · ${asym} asimetría(s)` : ''}):
                 </strong>
                 <span className="text-[10px] font-bold text-indigo-700 bg-white px-2 py-0.5 rounded-md border border-indigo-200">
-                  Escala: 3 = Óptimo · 2 = Leve/En maduración · 1 = Moderado/Asimetría · 0 = Severo/Ausente
+                  Escala: 3 = Óptimo · 2 = Leve/Intermedio · 1 = Moderado/Asimetría · 0 = Severo/Ausente
                 </span>
               </div>
               <p className="text-slate-700 leading-relaxed">{summary.clinicalMeaning}</p>
@@ -280,7 +302,7 @@ export const KinesferaClinicalTables: React.FC<KinesferaClinicalTablesProps> = (
                 <thead>
                   <tr className="bg-slate-100 border-b border-slate-200 text-slate-800 font-bold">
                     <th className="py-2.5 px-3 w-1/4 border-r border-slate-200">Dominio HINE y Puntaje</th>
-                    <th className="py-2.5 px-3 w-3/4">Significado Clínico de Cada Resultado Evaluado</th>
+                    <th className="py-2.5 px-3 w-3/4">Resultado Registrado por Ítem</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200/70 text-slate-800">
@@ -299,7 +321,7 @@ export const KinesferaClinicalTables: React.FC<KinesferaClinicalTablesProps> = (
                             {secSum.displayBadge}
                           </span>
                           <span className="block text-[10px] text-slate-500 mt-1">
-                            {secSum.answeredCount} de {secSum.totalItems} ítems puntuados (máx. {sec.maxScore} pts)
+                            {secSum.answeredCount} de {secSum.totalItems} ítems registrados (máx. {sec.maxScore} pts)
                           </span>
                         </td>
                         <td className="py-3 px-3 space-y-1.5 leading-relaxed">
@@ -309,7 +331,7 @@ export const KinesferaClinicalTables: React.FC<KinesferaClinicalTablesProps> = (
                               <div key={String(item.key)}>
                                 • <strong>{item.label}:</strong>{' '}
                                 <span className={val === undefined ? 'text-slate-400 italic' : ''}>
-                                  {explainHineItemScore(val, itemType)}
+                                  {explainHineItemScore(val, itemType, item.key)}
                                 </span>
                               </div>
                             );
@@ -321,20 +343,166 @@ export const KinesferaClinicalTables: React.FC<KinesferaClinicalTablesProps> = (
                 </tbody>
               </table>
             </div>
+
+            {/* Bloque desplegable de verificación ítem por ítem */}
+            <div className="border-t border-indigo-100 bg-slate-50/70">
+              <button
+                type="button"
+                onClick={() => setShowHineVerification((prev) => !prev)}
+                className="w-full px-4 py-2.5 flex items-center justify-between text-xs font-bold text-indigo-900 hover:bg-indigo-50/80 transition-colors cursor-pointer"
+              >
+                <span className="flex items-center gap-1.5">
+                  {showHineVerification ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+                  Ver detalle HINE (verificación ítem por ítem)
+                </span>
+                <span className="text-[11px] font-mono text-slate-600">
+                  {activeHineDate ? formatDateDMY(activeHineDate) : 'Sin fecha'} · {summary.displayStatus}
+                </span>
+              </button>
+
+              {showHineVerification && (
+                <div className="px-4 pb-4 pt-2 space-y-3 border-t border-indigo-100 bg-white text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+                    <span>
+                      <strong>Fecha evaluación:</strong> {activeHineDate ? formatDateDMY(activeHineDate) : 'Sin registrar'}
+                    </span>
+                    <span>
+                      <strong>Origen:</strong>{' '}
+                      {selectedHineSource === 'evaluation'
+                        ? 'Evaluación principal (hineExam)'
+                        : 'Registro fechado (hineEvaluations)'}
+                    </span>
+                    <span>
+                      <strong>Total global:</strong>{' '}
+                      <strong className={summary.isComplete ? 'text-indigo-900' : 'text-amber-700'}>
+                        {summary.displayTotal}
+                      </strong>{' '}
+                      ({summary.answeredItems}/26)
+                    </span>
+                  </div>
+
+                  <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="bg-slate-100 text-slate-700 font-bold border-b border-slate-200">
+                          <th className="py-2 px-3">Sección</th>
+                          <th className="py-2 px-3">Ítem</th>
+                          <th className="py-2 px-3 text-center w-28">Puntaje guardado</th>
+                          <th className="py-2 px-3">Descripción</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {HINE_SECTIONS.map((sec) => {
+                          const secSum = summary.sections[sec.key];
+                          const itemType = sec.key === 'tone' ? 'tone' : sec.key === 'reflexesAndReactions' ? 'reflex' : 'normal';
+                          return (
+                            <React.Fragment key={sec.key}>
+                              {sec.items.map((item) => {
+                                const val = getHineItemNumericScore(h, item.key);
+                                return (
+                                  <tr key={String(item.key)} className={val === undefined ? 'bg-amber-50/30' : ''}>
+                                    <td className="py-1.5 px-3 text-slate-500">{sec.shortTitle}</td>
+                                    <td className="py-1.5 px-3 font-medium text-slate-800">{item.label}</td>
+                                    <td className="py-1.5 px-3 text-center font-mono font-bold">
+                                      {val === undefined ? (
+                                        <span className="text-amber-700 font-sans font-semibold italic">Sin registrar</span>
+                                      ) : (
+                                        <span className="text-indigo-900">{val} / 3</span>
+                                      )}
+                                    </td>
+                                    <td className="py-1.5 px-3 text-slate-600">
+                                      {val === undefined ? 'Sin registrar' : explainHineItemScore(val, itemType, item.key)}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                              <tr className="bg-indigo-50/50 font-bold text-indigo-950 border-b border-indigo-100">
+                                <td className="py-1.5 px-3" colSpan={2}>
+                                  Subtotal {sec.title}
+                                </td>
+                                <td className="py-1.5 px-3 text-center font-mono">
+                                  {secSum.isComplete ? `${secSum.score} / ${sec.maxScore}` : 'Incompleto'}
+                                </td>
+                                <td className="py-1.5 px-3 text-[11px] font-medium text-slate-600">
+                                  {secSum.answeredCount} de {secSum.totalItems} ítems registrados
+                                </td>
+                              </tr>
+                            </React.Fragment>
+                          );
+                        })}
+                        <tr className="bg-indigo-900 text-white font-black">
+                          <td className="py-2 px-3" colSpan={2}>
+                            Total Global HINE
+                          </td>
+                          <td className="py-2 px-3 text-center font-mono">
+                            {summary.displayTotal}
+                          </td>
+                          <td className="py-2 px-3 text-[11px] font-semibold">
+                            {summary.answeredItems}/26 ítems · {summary.riskLabel}
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {/* Hitos motores y comportamiento guardados */}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-1">
+                      <strong className="text-slate-800 block">Sección 2: Hitos Motores Registrados</strong>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 text-[11px] text-slate-700">
+                        {motorMilestones.map((m) => (
+                          <div key={m.label}>
+                            • <strong>{m.label}:</strong>{' '}
+                            <span className={m.value ? '' : 'text-slate-400 italic'}>
+                              {m.value || 'Sin registrar'}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-1">
+                      <strong className="text-slate-800 block">Sección 3: Comportamiento (1 a 6) y Asimetrías</strong>
+                      <div className="space-y-1 text-[11px] text-slate-700">
+                        {behaviorItems.map((b) => (
+                          <div key={b.label}>
+                            • <strong>{b.label}:</strong>{' '}
+                            <span className={b.value !== undefined ? 'font-mono font-bold text-indigo-900' : 'text-slate-400 italic'}>
+                              {b.value !== undefined ? `${b.value}/6` : 'Sin registrar'}
+                            </span>
+                          </div>
+                        ))}
+                        <div>
+                          • <strong>Asimetrías:</strong>{' '}
+                          {hasAsymCount ? `${asym} registrada(s)` : 'Sin registrar'}
+                          {asymNotes ? ` — ${asymNotes}` : ''}
+                        </div>
+                        {obsText && (
+                          <div className="pt-1 border-t border-slate-200">
+                            <strong>Observaciones:</strong> {obsText}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
         );
       })()}
 
       {/* =========================================================================
-          TABLA 3: COMPONENTES PSICOMOTRICES (2 Columnas: Componente | Observaciones)
+          TABLA 3: COMPONENTES PSICOMOTRICES CUALITATIVOS (SOLO DATOS GUARDADOS)
          ========================================================================= */}
       <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs space-y-0">
+        {(activeHine || evaluations?.psychomotorObservation) && (
+        <>
         <div className="bg-sky-700 px-4 py-2.5 text-white flex items-center justify-between">
           <h4 className="text-xs sm:text-sm font-black uppercase tracking-wider">
             Observación de Componentes Psicomotrices Cualitativos
           </h4>
           <span className="text-[10px] sm:text-xs font-bold bg-white/20 px-2 py-0.5 rounded-full">
-            Evaluación Kinésica
+            Datos registrados
           </span>
         </div>
 
@@ -342,138 +510,102 @@ export const KinesferaClinicalTables: React.FC<KinesferaClinicalTablesProps> = (
           <table className="w-full text-left border-collapse text-xs sm:text-sm">
             <thead>
               <tr className="bg-sky-50/70 border-b border-sky-100 text-sky-950 font-bold">
-                <th className="py-2.5 px-4 w-1/4 border-r border-slate-200">Componentes Psicomotrices</th>
-                <th className="py-2.5 px-4 w-3/4">Observaciones Clínicas</th>
+                <th className="py-2.5 px-4 w-1/4 border-r border-slate-200">Componentes / Secciones</th>
+                <th className="py-2.5 px-4 w-3/4">Observaciones Clínicas Registradas</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-slate-800">
-              
-              {/* 1. Movimiento */}
-              <tr>
-                <td className="py-3 px-4 border-r border-slate-200 font-bold text-sky-950 align-top">
-                  Movimiento
-                </td>
-                <td className="py-3 px-4 space-y-2 leading-relaxed">
-                  <p>
-                    <strong>Apariencia facial:</strong> Sonríe y reacciona a estímulos con muecas y cerrando los ojos.
-                  </p>
-                  <p>
-                    <strong>Movimientos oculares:</strong> Intermitentes, con desviación de los ojos y rango de movimiento limitado hacia la izquierda.
-                  </p>
-                  <p>
-                    <strong>Respuesta visual y auditiva:</strong> Sigue objetos en rango incompleto con diferencia hacia la izquierda. Reacción con dificultad al estímulo auditivo con asimetría de respuesta hacia el lado izquierdo.
-                  </p>
-                  <p>
-                    <strong>Succión / deglución:</strong> Buen acople y deglución normal.
-                  </p>
-                  <p>
-                    <strong>Movimiento general:</strong> Cantidad adecuada en decúbito supino. Calidad libre, alternándose y uniforme en decúbito supino, con dificultad en el control de cabeza.
-                  </p>
+              {activeHine && (() => {
+                const motorMilestones = getHineMotorMilestonesList(activeHine);
+                const behaviorItems = getHineBehaviorList(activeHine);
+                const obsText = (activeHine.observations || activeHine.clinicalObservations || '').trim();
+                const asymNotes = (activeHine.asymmetriesNotes || '').trim();
+                return (
+                  <>
+                    <tr>
+                      <td className="py-3 px-4 border-r border-slate-200 font-bold text-sky-950 align-top">
+                        Hitos Motores (HINE)
+                      </td>
+                      <td className="py-3 px-4">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-xs bg-slate-50 p-2.5 rounded-lg border border-slate-200">
+                          {motorMilestones.map((m) => (
+                            <div key={m.label}>
+                              • <strong>{m.label}:</strong>{' '}
+                              <span className={m.value ? '' : 'text-slate-400 italic'}>
+                                {m.value || 'Sin registrar'}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="py-3 px-4 border-r border-slate-200 font-bold text-sky-950 align-top">
+                        Comportamiento (HINE 1–6)
+                      </td>
+                      <td className="py-3 px-4 text-xs leading-relaxed">
+                        <div className="flex flex-wrap gap-x-5 gap-y-1">
+                          {behaviorItems.map((b) => (
+                            <span key={b.label}>
+                              <strong>{b.label}:</strong>{' '}
+                              <span className={b.value !== undefined ? 'font-mono font-bold text-indigo-900' : 'text-slate-400 italic'}>
+                                {b.value !== undefined ? `${b.value}/6` : 'Sin registrar'}
+                              </span>
+                            </span>
+                          ))}
+                        </div>
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="py-3 px-4 border-r border-slate-200 font-bold text-sky-950 align-top">
+                        Observaciones y Asimetrías (HINE)
+                      </td>
+                      <td className="py-3 px-4 text-xs leading-relaxed space-y-1">
+                        <p>
+                          <span className={obsText ? '' : 'text-slate-400 italic'}>
+                            {obsText || 'Sin registrar'}
+                          </span>
+                        </p>
+                        {asymNotes && (
+                          <p className="text-slate-700">
+                            <strong>Notas de asimetrías:</strong> {asymNotes}
+                          </p>
+                        )}
+                      </td>
+                    </tr>
+                  </>
+                );
+              })()}
 
-                  {/* Subtabla de Hitos Motores */}
-                  <div className="pt-2">
-                    <span className="font-bold text-[11px] text-slate-600 uppercase tracking-wide block mb-1">
-                      Hitos del Desarrollo Evaluados:
-                    </span>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs bg-slate-50 p-2.5 rounded-lg border border-slate-200">
-                      <div>• <strong>Control de cabeza:</strong> Mantiene la cabeza erguida en sedente con compensaciones.</div>
-                      <div>• <strong>Sedestación:</strong> Deja caer la cabeza hacia delante con columna curvada.</div>
-                      <div>• <strong>Agarre voluntario:</strong> Dedos y pulgar con agarre inmaduro.</div>
-                      <div>• <strong>Patada en supino:</strong> Toca los dedos de los pies.</div>
-                      <div>• <strong>Giro:</strong> Giro hacia la derecha más que hacia la izquierda.</div>
-                      <div>• <strong>Prono:</strong> Permanece en prono sin gateo, codos por detrás de la línea de hombros.</div>
-                      <div>• <strong>Bipedestación:</strong> Se mantiene con soporte.</div>
-                      <div>• <strong>Marcha:</strong> Rebota con apoyo de pie.</div>
-                    </div>
-                  </div>
-                </td>
-              </tr>
-
-              {/* 2. Postura y tono muscular */}
-              <tr>
-                <td className="py-3 px-4 border-r border-slate-200 font-bold text-sky-950 align-top">
-                  Postura y tono muscular
-                </td>
-                <td className="py-3 px-4 space-y-2 leading-relaxed">
-                  <p>
-                    Tono conservado en extremidades. En reacciones posturales y reflejos se observan los siguientes hallazgos:
-                  </p>
-                  <ul className="list-disc pl-4 space-y-0.5 text-xs text-slate-700">
-                    <li><strong>Reacciones de equilibrio:</strong> Se observan dificultades dinámicas.</li>
-                    <li><strong>Tracción al sedente (pull-to-sit):</strong> Bajo control de cabeza. Fuerza proximal M3 en extremidades superiores (vence gravedad).</li>
-                    <li><strong>Reacción de Landau:</strong> Presente con dificultad para mantener la extensión.</li>
-                    <li><strong>Reacción de enderezamiento:</strong> Patea simétricamente en posición de pie con soporte.</li>
-                    <li><strong>Prueba de Ortolani-Barlow:</strong> Negativa bilateral (caderas estables).</li>
-                    <li><strong>Reflejos osteotendinosos:</strong> Fáciles de evocar en bíceps y rodillas.</li>
-                  </ul>
-
-                  {/* Subtabla de pruebas articulares */}
-                  <div className="pt-1">
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 text-xs bg-slate-50 p-2 rounded-lg border border-slate-200">
-                      <div>• Signo del chal: <strong>Rango completo</strong></div>
-                      <div>• Hombro pasivo: <strong>Resistencia normal</strong></div>
-                      <div>• Pronación/supinación: <strong>Sin resistencia</strong></div>
-                      <div>• Aductores cadera: <strong>150°-160° (normal)</strong></div>
-                      <div>• Ángulo poplíteo: <strong>90°-170° (normal)</strong></div>
-                      <div>• Dorsiflexión tobillo: <strong>30°-85° (normal)</strong></div>
-                    </div>
-                  </div>
-                </td>
-              </tr>
-
-              {/* 3. Relación con los objetos */}
-              <tr>
-                <td className="py-3 px-4 border-r border-slate-200 font-bold text-sky-950 align-top">
-                  Relación con los objetos
-                </td>
-                <td className="py-3 px-4 leading-relaxed">
-                  Se observa seguimiento visual de objetos y personas. Responde a estímulos auditivos, girando la cabeza hacia la fuente del sonido con mayor dificultad del giro hacia la izquierda. Explora objetos blandos, busca diferentes texturas y acepta el intercambio lúdico propuesto por el kinesiólogo.
-                </td>
-              </tr>
-
-              {/* 4. Relación con el espacio */}
-              <tr>
-                <td className="py-3 px-4 border-r border-slate-200 font-bold text-sky-950 align-top">
-                  Relación con el espacio
-                </td>
-                <td className="py-3 px-4 leading-relaxed">
-                  Movilidad general activa en decúbito supino. En decúbito prono presenta buena tolerancia inicial, lo que facilita la exploración del espacio desde esa posición sobre colchoneta.
-                </td>
-              </tr>
-
-              {/* 5. Relación con el tiempo */}
-              <tr>
-                <td className="py-3 px-4 border-r border-slate-200 font-bold text-sky-950 align-top">
-                  Relación con el tiempo
-                </td>
-                <td className="py-3 px-4 leading-relaxed">
-                  Actividades sensoriomotoras con alternancia de movimientos simétricos y asimétricos. Genera vínculo positivo con el kinesiólogo mediante toma en brazos, estimulación vestibular y comunicación verbal.
-                </td>
-              </tr>
-
-              {/* 6. Relación con el otro */}
-              <tr>
-                <td className="py-3 px-4 border-r border-slate-200 font-bold text-sky-950 align-top">
-                  Relación con el otro
-                </td>
-                <td className="py-3 px-4 leading-relaxed">
-                  Establece un vínculo cálido y colaborativo con el kinesiólogo, participando activamente en los juegos en compañía y contención constante de la madre.
-                </td>
-              </tr>
-
-              {/* 7. Lenguaje */}
-              <tr>
-                <td className="py-3 px-4 border-r border-slate-200 font-bold text-sky-950 align-top">
-                  Lenguaje y Comunicación
-                </td>
-                <td className="py-3 px-4 leading-relaxed">
-                  Estado consciente y alerta, mantiene el interés durante la evaluación. Estado emocional feliz y sonriente. Orientación social adecuada, acepta el acercamiento lúdico con vocalizaciones y gestos corporales.
-                </td>
-              </tr>
-
+              {!isBaby && evaluations?.psychomotorObservation && (() => {
+                const p = evaluations.psychomotorObservation;
+                const rows = [
+                  { label: 'Movimiento y calidad', value: [p.movementsFrequent, p.movementsQuality].filter(Boolean).join(' — ') },
+                  { label: 'Postura y tono muscular', value: [p.posturesFrequent, p.toneQuality ? `Tono: ${p.toneQuality}` : ''].filter(Boolean).join(' · ') },
+                  { label: 'Relación con los objetos', value: [p.objectUsage, p.objectsRelationWithOthers].filter(Boolean).join(' · ') },
+                  { label: 'Relación con el espacio', value: [p.spaceOccupancy, p.spaceTrajectory, p.spaceLevels].filter(Boolean).join(' · ') },
+                  { label: 'Relación con el tiempo', value: [p.rhythmQuality, p.activityDuration].filter(Boolean).join(' · ') },
+                  { label: 'Relación con el otro', value: [p.companionsRelation, p.adultRelation].filter(Boolean).join(' · ') },
+                  { label: 'Síntesis global', value: p.globalSynthesis || '' }
+                ];
+                return rows.map((r) => (
+                  <tr key={r.label}>
+                    <td className="py-3 px-4 border-r border-slate-200 font-bold text-sky-950 align-top">
+                      {r.label}
+                    </td>
+                    <td className="py-3 px-4 text-xs leading-relaxed">
+                      <span className={r.value ? '' : 'text-slate-400 italic'}>
+                        {r.value || 'Sin registrar'}
+                      </span>
+                    </td>
+                  </tr>
+                ));
+              })()}
             </tbody>
           </table>
         </div>
+        </>
+        )}
 
         {/* Tabla comparativa de evolución Moto-Sensorial y Psicomotriz: Inicial | Intermedia | Final | Cambio */}
         <div className="border-t border-slate-200 bg-sky-50/40 p-3 sm:p-4 space-y-2.5">
