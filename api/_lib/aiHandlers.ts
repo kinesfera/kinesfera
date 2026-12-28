@@ -245,7 +245,7 @@ function getGeminiClient(): GoogleGenAI {
     apiKey,
     httpOptions: {
       headers: { 'User-Agent': 'aistudio-build' },
-      timeout: 22000
+      timeout: 35000
     }
   });
 }
@@ -408,21 +408,26 @@ Devuelve EXCLUSIVAMENTE un objeto JSON válido con esta estructura exacta:
   "breathingClosingCue": "Frase corta de respiración final de 1 o 2 líneas para guiar los últimos 30 segundos"
 }`;
 
-    const { result: response, modelUsed } = await generateContentWithRetryAndFallback({
+    const { result: interaction, modelUsed } = await generateContentWithRetryAndFallback({
       operationLabel: 'stories',
       invokeModel: (model) =>
-        ai.models.generateContent({
+        ai.interactions.create({
           model,
-          contents: prompt,
-          config: {
-            responseMimeType: 'application/json'
+          input: prompt,
+          store: false,
+          generation_config: {
+            thinking_level: model === 'gemini-3.5-flash-lite' ? 'minimal' : 'low'
+          },
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json'
           }
         }),
       onRetry: (info) => responder.sendStatus(info.message),
       onFallback: (info) => responder.sendStatus(info.message)
     });
 
-    const rawText = response.text || '';
+    const rawText = interaction.output_text || '';
     const parsed = sanitizeJsonStringsDeep(extractJsonPayload(rawText)) as {
       title?: string;
       storyText?: string;
@@ -651,36 +656,42 @@ Devuelve EXCLUSIVAMENTE un JSON válido dentro de \`\`\`json ... \`\`\` con esta
   ]
 }`;
 
-    const { result: response, modelUsed } = await generateContentWithRetryAndFallback({
+    const { result: interaction, modelUsed } = await generateContentWithRetryAndFallback({
       operationLabel: 'marketing-monthly-plan',
       invokeModel: (model) =>
-        ai.models.generateContent({
+        ai.interactions.create({
           model,
-          contents: prompt,
-          config: {
-            tools: [{ googleSearch: {} }]
+          input: prompt,
+          store: false,
+          tools: [{ type: 'google_search' }],
+          generation_config: {
+            thinking_level: model === 'gemini-3.5-flash-lite' ? 'minimal' : 'low'
           }
         }),
       onRetry: (info) => responder.sendStatus(info.message),
       onFallback: (info) => responder.sendStatus(info.message)
     });
 
-    const rawText = response.text || '';
+    const rawText = interaction.output_text || '';
     const parsed = sanitizeJsonStringsDeep(extractJsonPayload(rawText)) as Record<string, unknown>;
 
-    const candidate = response.candidates?.[0];
-    const chunks = candidate?.groundingMetadata?.groundingChunks || [];
     const seenUrls = new Set<string>();
     const webSources: { title: string; url: string }[] = [];
-    for (const ch of chunks) {
-      const uri = ch?.web?.uri;
-      const title = ch?.web?.title;
-      if (uri && isSafeHttpUrl(uri) && !seenUrls.has(uri)) {
-        seenUrls.add(uri);
-        webSources.push({
-          title: sanitizeBannedSensoryTerms(title || uri),
-          url: uri
-        });
+    for (const step of interaction.steps ?? []) {
+      if (step.type === 'model_output') {
+        for (const block of step.content ?? []) {
+          if (block.type === 'text') {
+            for (const ann of block.annotations ?? []) {
+              if (ann.type === 'url_citation' && ann.url && isSafeHttpUrl(ann.url) && !seenUrls.has(ann.url)) {
+                seenUrls.add(ann.url);
+                webSources.push({
+                  title: sanitizeBannedSensoryTerms(ann.title || ann.url),
+                  url: ann.url
+                });
+              }
+            }
+          }
+        }
       }
     }
 

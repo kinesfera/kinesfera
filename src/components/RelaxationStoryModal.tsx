@@ -10,6 +10,7 @@ import {
   User
 } from '../types';
 import {
+  buildFallbackRelaxationStory,
   countStoryWords,
   downloadRelaxationStoryDocx,
   generateRelaxationStoryWithAI,
@@ -102,6 +103,9 @@ export const RelaxationStoryModal: React.FC<RelaxationStoryModalProps> = ({
   const [errorDetails, setErrorDetails] = useState<AiErrorDetails | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [largeFontPreview, setLargeFontPreview] = useState(false);
+  const [generatedWithoutAI, setGeneratedWithoutAI] = useState<boolean>(
+    Boolean(initialStory?.generatedWithoutAI)
+  );
 
   const targetLabel =
     scope === 'individual'
@@ -168,6 +172,7 @@ export const RelaxationStoryModal: React.FC<RelaxationStoryModalProps> = ({
       setStoryTitle(generated.title);
       setStoryText(generated.storyText);
       setBreathingCue(generated.breathingClosingCue);
+      setGeneratedWithoutAI(false);
       setEditingStoryId(null);
       setStatusMsg(
         `Cuento generado (${generated.wordCount} palabras · ~${generated.readingMinutes} min). Puedes editarlo antes de guardar o exportar.`
@@ -183,7 +188,50 @@ export const RelaxationStoryModal: React.FC<RelaxationStoryModalProps> = ({
     }
   };
 
-  const buildCurrentRecord = (): RelaxationStoryRecord => {
+  const handleUseFallbackTemplate = () => {
+    setErrorMsg(null);
+    setErrorDetails(null);
+    const payload = prepareAnonymizedStoryPayload({
+      mode: scope,
+      patient,
+      group: workshopGroup,
+      selectedNote: selectedIndividualNote,
+      selectedWorkshopSession,
+      participantSensitiveNames,
+      characterMode,
+      fictionalName,
+      customTopic,
+      duration,
+      languageLevel,
+      readAloudMode
+    });
+    const fallback = buildFallbackRelaxationStory(payload);
+    setStoryTitle(fallback.title);
+    setStoryText(fallback.storyText);
+    setBreathingCue(fallback.breathingClosingCue);
+    setGeneratedWithoutAI(true);
+    setEditingStoryId(null);
+    setStatusMsg(
+      `Plantilla creada SIN IA (${fallback.wordCount} palabras · ~${fallback.readingMinutes} min). Puedes editarla libremente y guardarla en Firebase.`
+    );
+  };
+
+  const handleSaveForLater = async () => {
+    setIsSaving(true);
+    setErrorMsg(null);
+    try {
+      const rec = buildCurrentRecord({ pendingGeneration: true });
+      await onSaveStory(rec);
+      setEditingStoryId(rec.id);
+      setStatusMsg('Parámetros guardados como pendiente ("Generar más tarde"). Puedes volver cuando quieras.');
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'No se pudo guardar el borrador pendiente.');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const buildCurrentRecord = (overrides?: { pendingGeneration?: boolean }): RelaxationStoryRecord => {
     const nowIso = new Date().toISOString();
     const todayYmd = nowIso.slice(0, 10);
     const cleanText = sanitizeStoryText(storyText);
@@ -213,11 +261,13 @@ export const RelaxationStoryModal: React.FC<RelaxationStoryModalProps> = ({
       duration,
       languageLevel,
       readAloudMode,
-      title: sanitizeStoryText(storyTitle || 'Cuento de calma para la sesión'),
+      title: sanitizeStoryText(storyTitle || (overrides?.pendingGeneration ? 'Cuento pendiente por generar' : 'Cuento de calma para la sesión')),
       storyText: cleanText,
       wordCount: countStoryWords(cleanText),
       breathingClosingCue: sanitizeStoryText(breathingCue),
       createdDate: todayYmd,
+      generatedWithoutAI,
+      pendingGeneration: overrides?.pendingGeneration ?? false,
       createdAt: nowIso,
       updatedAt: nowIso
     };
@@ -254,6 +304,7 @@ export const RelaxationStoryModal: React.FC<RelaxationStoryModalProps> = ({
     setCharacterMode(saved.characterMode);
     if (saved.characterMode === 'ficticio') setFictionalName(saved.characterDisplayName);
     setCustomTopic(saved.customTopicUsed || '');
+    setGeneratedWithoutAI(Boolean(saved.generatedWithoutAI));
     setStatusMsg(`Cargado cuento del ${formatDateDMY(saved.createdDate)} para editar o leer.`);
   };
 
@@ -450,6 +501,26 @@ export const RelaxationStoryModal: React.FC<RelaxationStoryModalProps> = ({
                   </>
                 )}
               </button>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={handleUseFallbackTemplate}
+                  disabled={isGenerating}
+                  className="py-2 px-3 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 font-bold rounded-xl text-[11px] flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  <span>Usar plantilla sin IA</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveForLater}
+                  disabled={isSaving || isGenerating}
+                  className="py-2 px-3 bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 font-bold rounded-xl text-[11px] flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>Generar más tarde</span>
+                </button>
+              </div>
               {isGenerating && retryingStatusMsg && (
                 <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-[11px] font-bold flex items-center gap-2">
                   <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-700 shrink-0" />
@@ -487,7 +558,19 @@ export const RelaxationStoryModal: React.FC<RelaxationStoryModalProps> = ({
                         onClick={() => handleLoadSaved(s)}
                         className="text-left flex-1 min-w-0 cursor-pointer"
                       >
-                        <div className="font-bold text-slate-900 truncate">{s.title}</div>
+                        <div className="font-bold text-slate-900 truncate flex items-center gap-1.5">
+                          <span className="truncate">{s.title}</span>
+                          {s.pendingGeneration && (
+                            <span className="px-1.5 py-0.5 rounded-sm bg-amber-100 text-amber-900 text-[9px] font-bold shrink-0">
+                              Pendiente
+                            </span>
+                          )}
+                          {!s.pendingGeneration && s.generatedWithoutAI && (
+                            <span className="px-1.5 py-0.5 rounded-sm bg-emerald-100 text-emerald-800 text-[9px] font-bold shrink-0">
+                              Sin IA
+                            </span>
+                          )}
+                        </div>
                         <div className="text-[10px] text-slate-500">
                           {formatDateDMY(s.createdDate)} · {s.wordCount} palabras ·{' '}
                           {s.readAloudMode ? 'Lectura en voz alta' : 'Texto continuo'}
@@ -522,15 +605,33 @@ export const RelaxationStoryModal: React.FC<RelaxationStoryModalProps> = ({
               <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 font-semibold">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span>{errorMsg}</span>
-                  <button
-                    type="button"
-                    onClick={handleGenerate}
-                    disabled={isGenerating}
-                    className="px-3 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-600 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shrink-0"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                    <span>Reintentar</span>
-                  </button>
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={handleUseFallbackTemplate}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold flex items-center gap-1 cursor-pointer"
+                    >
+                      <FileText className="w-3.5 h-3.5" />
+                      <span>Usar plantilla sin IA</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleSaveForLater}
+                      disabled={isSaving}
+                      className="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 text-xs font-bold cursor-pointer"
+                    >
+                      Generar más tarde
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleGenerate}
+                      disabled={isGenerating}
+                      className="px-3 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-600 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>Reintentar</span>
+                    </button>
+                  </div>
                 </div>
                 {errorDetails &&
                   (errorDetails.statusCode !== undefined ||

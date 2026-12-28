@@ -64,6 +64,8 @@ interface PatientProgressSheetProps {
   onSaveRelaxationStory?: (story: RelaxationStoryRecord) => Promise<void> | void;
   onDeleteRelaxationStory?: (storyId: string) => Promise<void> | void;
   onAcceptInstructionGoal?: (patientId: string, goalText: string) => Promise<void> | void;
+  preloadedLaunch?: { patientId: string; goals: string[]; nonce: number } | null;
+  onPreloadedLaunchConsumed?: () => void;
   uid?: string;
   clinicianName?: string;
   clinicianSpecialty?: string;
@@ -89,6 +91,8 @@ export const PatientProgressSheet: React.FC<PatientProgressSheetProps> = ({
   onSaveRelaxationStory,
   onDeleteRelaxationStory,
   onAcceptInstructionGoal,
+  preloadedLaunch,
+  onPreloadedLaunchConsumed,
   uid = '',
   clinicianName,
   clinicianSpecialty,
@@ -101,6 +105,24 @@ export const PatientProgressSheet: React.FC<PatientProgressSheetProps> = ({
   const [showWeeklyPracticeModal, setShowWeeklyPracticeModal] = useState(false);
   const [selectedNoteIdForPractice, setSelectedNoteIdForPractice] = useState<string | undefined>(undefined);
   const [showStoryModal, setShowStoryModal] = useState(false);
+  const [preloadedGoalsForModal, setPreloadedGoalsForModal] = useState<string[] | undefined>(undefined);
+
+  React.useEffect(() => {
+    if (!preloadedLaunch) return;
+    if (preloadedLaunch.patientId && preloadedLaunch.patientId !== selectedPatientId) {
+      onSelectPatient(preloadedLaunch.patientId);
+    }
+    const today = new Date();
+    const dd = String(today.getDate()).padStart(2, '0');
+    const mm = String(today.getMonth() + 1).padStart(2, '0');
+    const yyyy = today.getFullYear();
+    setFormDate(`${dd}-${mm}-${yyyy}`);
+    setEditingNote(null);
+    setNoteMode('guiada_fases');
+    setPreloadedGoalsForModal(preloadedLaunch.goals || []);
+    setShowAddModal(true);
+    onPreloadedLaunchConsumed?.();
+  }, [preloadedLaunch?.nonce]);
 
   const handleOpenWeeklyPracticeModal = (noteId?: string) => {
     setSelectedNoteIdForPractice(noteId);
@@ -166,6 +188,7 @@ export const PatientProgressSheet: React.FC<PatientProgressSheetProps> = ({
     ]);
     setFormSessionObservations('');
     setEditingNote(null);
+    setPreloadedGoalsForModal(undefined);
     // Sugerida por defecto para niños > 2 años; siempre editable a Nota libre
     setNoteMode(!currentPatientAge.isUnderTwo ? 'guiada_fases' : 'libre');
     setShowAddModal(true);
@@ -905,7 +928,10 @@ export const PatientProgressSheet: React.FC<PatientProgressSheetProps> = ({
                 isUnderTwo={currentPatientAge.isUnderTwo}
                 initialDate={formDate}
                 defaultSessionNumber={editingNote?.sessionNumber || patientNotes.length + 1}
-                availableObjectives={selectablePatientObjectives}
+                availableObjectives={Array.from(
+                  new Set([...(preloadedGoalsForModal || []), ...selectablePatientObjectives])
+                )}
+                preloadedObjectives={!editingNote ? preloadedGoalsForModal : undefined}
                 existingGuidedSession={editingNote?.guidedSession || null}
                 initialPaymentMethod={formPayment}
                 initialPaymentStatus={formPaymentStatus}
@@ -918,7 +944,10 @@ export const PatientProgressSheet: React.FC<PatientProgressSheetProps> = ({
                     ? (goalText) => onAcceptInstructionGoal(currentPatient.id, goalText)
                     : undefined
                 }
-                onCancel={() => setShowAddModal(false)}
+                onCancel={() => {
+                  setPreloadedGoalsForModal(undefined);
+                  setShowAddModal(false);
+                }}
                 onSubmit={handleGuidedNoteSubmit}
                 isEditing={Boolean(editingNote)}
               />

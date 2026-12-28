@@ -21,7 +21,10 @@ import {
   AdaptiveWeeklyPlanRecord,
   RelaxationStoryRecord,
   AutoMonthlyContentPlan,
-  SchoolMeetingRecord
+  SchoolMeetingRecord,
+  MeasurableGoalRecord,
+  ScheduleEntry,
+  SessionProposalRecord
 } from '../types';
 import { clinicalStorage } from '../utils/clinicalStorage';
 
@@ -1734,6 +1737,174 @@ export const firebaseClinicalService = {
     const docPath = `users/${userId}/schoolMeetings/${mid}`;
     try {
       await deleteDoc(doc(db, 'users', userId, 'schoolMeetings', mid));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, docPath);
+    }
+  },
+
+  /**
+   * Subscribe to Measurable Goals ("Evolución de objetivos")
+   */
+  subscribeMeasurableGoals(userId: string, onUpdate: (goals: MeasurableGoalRecord[]) => void): Unsubscribe {
+    const colPath = `users/${userId}/measurableGoals`;
+    try {
+      const colRef = collection(db, 'users', userId, 'measurableGoals');
+      return onSnapshot(colRef, (snapshot) => {
+        const items: MeasurableGoalRecord[] = [];
+        snapshot.forEach((d) => {
+          const item = d.data() as MeasurableGoalRecord;
+          items.push({ ...item, id: item.id || d.id });
+        });
+        items.sort((a, b) => (b.createdAt || b.createdDate || '').localeCompare(a.createdAt || a.createdDate || ''));
+        onUpdate(items);
+      }, (error) => {
+        handleFirestoreError(error, OperationType.LIST, colPath);
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, colPath);
+      return () => {};
+    }
+  },
+
+  async saveMeasurableGoal(userId: string, goal: MeasurableGoalRecord): Promise<void> {
+    if (!userId) {
+      reportFirebaseErrorToUI('No se puede guardar el objetivo medible: sesión de Firebase no autenticada.');
+      return;
+    }
+    const gid = sanitizeDocId(goal.id, 'goal');
+    const docPath = `users/${userId}/measurableGoals/${gid}`;
+    try {
+      const ref = doc(db, 'users', userId, 'measurableGoals', gid);
+      await setDoc(ref, sanitizeForFirestore({
+        ...goal,
+        id: gid,
+        userId,
+        updatedAt: new Date().toISOString()
+      }), { merge: true });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, docPath);
+    }
+  },
+
+  async deleteMeasurableGoal(userId: string, goalId: string): Promise<void> {
+    if (!userId) return;
+    const gid = sanitizeDocId(goalId, 'goal');
+    const docPath = `users/${userId}/measurableGoals/${gid}`;
+    try {
+      await deleteDoc(doc(db, 'users', userId, 'measurableGoals', gid));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, docPath);
+    }
+  },
+
+  /**
+   * Subscribe to minimal weekly Agenda entries ("Sesión de hoy")
+   */
+  subscribeScheduleEntries(userId: string, onUpdate: (entries: ScheduleEntry[]) => void): Unsubscribe {
+    const colPath = `users/${userId}/scheduleEntries`;
+    try {
+      const colRef = collection(db, 'users', userId, 'scheduleEntries');
+      return onSnapshot(colRef, (snapshot) => {
+        const items: ScheduleEntry[] = [];
+        snapshot.forEach((d) => {
+          const item = d.data() as ScheduleEntry;
+          items.push({ ...item, id: item.id || d.id });
+        });
+        items.sort((a, b) => {
+          if (a.dayOfWeek !== b.dayOfWeek) return a.dayOfWeek - b.dayOfWeek;
+          return (a.time || '').localeCompare(b.time || '');
+        });
+        onUpdate(items);
+      }, (error) => {
+        handleFirestoreError(error, OperationType.LIST, colPath);
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, colPath);
+      return () => {};
+    }
+  },
+
+  async saveScheduleEntry(userId: string, entry: ScheduleEntry): Promise<void> {
+    if (!userId) {
+      reportFirebaseErrorToUI('No se puede guardar la agenda: sesión de Firebase no autenticada.');
+      return;
+    }
+    const eid = sanitizeDocId(entry.id, 'sched');
+    const docPath = `users/${userId}/scheduleEntries/${eid}`;
+    try {
+      const ref = doc(db, 'users', userId, 'scheduleEntries', eid);
+      await setDoc(ref, sanitizeForFirestore({
+        ...entry,
+        id: eid,
+        userId,
+        updatedAt: new Date().toISOString()
+      }), { merge: true });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, docPath);
+    }
+  },
+
+  async deleteScheduleEntry(userId: string, entryId: string): Promise<void> {
+    if (!userId) return;
+    const eid = sanitizeDocId(entryId, 'sched');
+    const docPath = `users/${userId}/scheduleEntries/${eid}`;
+    try {
+      await deleteDoc(doc(db, 'users', userId, 'scheduleEntries', eid));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, docPath);
+    }
+  },
+
+  /**
+   * Subscribe to persisted "Sesión de hoy" proposals
+   */
+  subscribeSessionProposals(userId: string, onUpdate: (proposals: SessionProposalRecord[]) => void): Unsubscribe {
+    const colPath = `users/${userId}/sessionProposals`;
+    try {
+      const colRef = collection(db, 'users', userId, 'sessionProposals');
+      return onSnapshot(colRef, (snapshot) => {
+        const items: SessionProposalRecord[] = [];
+        snapshot.forEach((d) => {
+          const item = d.data() as SessionProposalRecord;
+          items.push({ ...item, id: item.id || d.id });
+        });
+        items.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+        onUpdate(items);
+      }, (error) => {
+        handleFirestoreError(error, OperationType.LIST, colPath);
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, colPath);
+      return () => {};
+    }
+  },
+
+  async saveSessionProposal(userId: string, proposal: SessionProposalRecord): Promise<void> {
+    if (!userId) {
+      reportFirebaseErrorToUI('No se puede guardar la propuesta de sesión: sesión de Firebase no autenticada.');
+      return;
+    }
+    const pid = sanitizeDocId(proposal.id, 'prop');
+    const docPath = `users/${userId}/sessionProposals/${pid}`;
+    try {
+      const ref = doc(db, 'users', userId, 'sessionProposals', pid);
+      await setDoc(ref, sanitizeForFirestore({
+        ...proposal,
+        id: pid,
+        userId,
+        updatedAt: new Date().toISOString()
+      }), { merge: true });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, docPath);
+    }
+  },
+
+  async deleteSessionProposal(userId: string, proposalId: string): Promise<void> {
+    if (!userId) return;
+    const pid = sanitizeDocId(proposalId, 'prop');
+    const docPath = `users/${userId}/sessionProposals/${pid}`;
+    try {
+      await deleteDoc(doc(db, 'users', userId, 'sessionProposals', pid));
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, docPath);
     }

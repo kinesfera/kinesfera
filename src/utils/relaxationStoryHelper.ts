@@ -38,7 +38,8 @@ export function stripIdentifiersBeforeAI(
   clean = clean
     .replace(/\b\d{1,2}\.?\d{3}\.?\d{3}-[\dkK]\b/g, '')
     .replace(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g, '')
-    .replace(/(\+?56\s?)?9\s?\d{4}\s?\d{4}\b/g, '');
+    .replace(/(\+?56\s?)?9\s?\d{4}\s?\d{4}\b/g, '')
+    .replace(/\b(?:av\.?|avenida|calle|pasaje|pje\.?)\s+[A-Za-zÁÉÍÓÚáéíóúÑñ0-9#°.,\s]{2,45}\b/gi, '');
 
   sensitiveTokens
     .map(t => (t || '').trim())
@@ -69,21 +70,24 @@ export interface AnonymizedStoryPromptPayload {
 
 export function extractIndividualSessionContext(
   note: ProgressNote,
-  patient?: User
+  patient?: User,
+  options?: { stripFirstName?: boolean; extraSensitiveTokens?: (string | undefined | null)[] }
 ): {
   sessionActivity: string;
   representationEmotion: string;
   workedGoals: string[];
   performanceSummary: string;
 } {
-  const sensitive = [
+  const sensitive: (string | undefined | null)[] = [
+    ...(options?.stripFirstName ? [patient?.firstName] : []),
     patient?.lastName,
     patient?.rut,
     patient?.diagnosis,
     patient?.medicalRecordNumber,
     patient?.emergencyContact?.name,
     patient?.emergencyContact?.phone,
-    patient?.email
+    patient?.email,
+    ...(options?.extraSensitiveTokens || [])
   ];
 
   const guided = note.guidedSession;
@@ -219,7 +223,9 @@ export function prepareAnonymizedStoryPayload(params: {
 
   const context =
     params.mode === 'individual' && params.selectedNote
-      ? extractIndividualSessionContext(params.selectedNote, params.patient)
+      ? extractIndividualSessionContext(params.selectedNote, params.patient, {
+          stripFirstName: params.characterMode === 'ficticio'
+        })
       : params.mode === 'grupal' && params.selectedWorkshopSession
       ? extractGroupSessionContext(params.selectedWorkshopSession, params.participantSensitiveNames || [])
       : {
@@ -245,13 +251,98 @@ export function prepareAnonymizedStoryPayload(params: {
     workedGoals: context.workedGoals,
     performanceSummary: context.performanceSummary,
     customTopic: stripIdentifiersBeforeAI(params.customTopic, [
+      ...(params.characterMode === 'ficticio' ? [params.patient?.firstName] : []),
       params.patient?.lastName,
       params.patient?.rut,
-      params.patient?.diagnosis
+      params.patient?.diagnosis,
+      params.patient?.emergencyContact?.name,
+      params.patient?.emergencyContact?.phone,
+      params.patient?.email
     ]),
     duration: params.duration,
     languageLevel: params.languageLevel,
     readAloudMode: params.readAloudMode
+  };
+}
+
+/**
+ * Plantilla de cuento calmado SIN IA (300 a 500 palabras).
+ * Construida a partir de la nota de la sesión anterior (juego, materiales, emociones y objetivo).
+ * Siempre editable por el profesional y libre de términos restringidos.
+ */
+export function buildFallbackRelaxationStory(
+  payload: AnonymizedStoryPromptPayload
+): {
+  title: string;
+  storyText: string;
+  wordCount: number;
+  readingMinutes: number;
+  breathingClosingCue: string;
+} {
+  const pause = payload.readAloudMode ? ' ...' : '';
+  const isGroup = payload.mode === 'grupal';
+  const protagonist = isGroup
+    ? 'un grupo de pequeños exploradores'
+    : payload.characterMode === 'primer_nombre' && payload.characterFirstName
+    ? payload.characterFirstName.trim()
+    : (payload.fictionalName || 'Lumi').trim();
+
+  const rawActivity = sanitizeStoryText(
+    payload.sessionActivity || payload.customTopic || 'un recorrido suave entre cojines blandos, telas suaves y pelotas tibias'
+  )
+    .replace(/Modalidad:\s*/gi, '')
+    .trim();
+  const shortActivity = rawActivity.length > 120 ? `${rawActivity.slice(0, 117).trim()}...` : rawActivity;
+
+  const rawEmotion = sanitizeStoryText(payload.representationEmotion || 'calma, curiosidad y ganas de descansar').trim();
+  const shortEmotion = rawEmotion.length > 90 ? `${rawEmotion.slice(0, 87).trim()}...` : rawEmotion;
+
+  const goalHint = payload.workedGoals?.[0]
+    ? sanitizeStoryText(payload.workedGoals[0]).toLowerCase()
+    : 'escuchar cada paso con tranquilidad y confianza';
+  const shortGoal = goalHint.length > 95 ? `${goalHint.slice(0, 92).trim()}...` : goalHint;
+
+  const title = isGroup
+    ? 'El jardín tranquilo donde todos respiran juntos'
+    : `La tarde serena de ${protagonist}`;
+
+  const intro = isGroup
+    ? `En una sala tibia, tranquila y silenciosa, ${protagonist} se fueron acomodando poco a poco en un círculo muy sereno.${pause} Afuera, la luz de la tarde bajaba despacito, pintando las nubes del cielo con colores suaves, claros y dorados.${pause} Cada niño y cada niña eligió un lugar cómodo sobre su cojín favorito, sintiendo desde el primer momento cómo el suelo firme sostenía su espalda, sus piernas y sus pies con mucho cuidado y abrigo.`
+    : `En una tarde muy tranquila, serena y llena de paz, ${protagonist} encontró un rincón tibio iluminado por una luz suave y dorada.${pause} El suelo firme estaba preparado para sostener con cariño cada parte de su cuerpo cansado después de jugar.${pause} No había ninguna prisa en el lugar, ni ruidos fuertes que apuraran el reloj, solamente un espacio amplio, seguro y amable para sentir el propio cuerpo y descansar.`;
+
+  const body1 = isGroup
+    ? `Durante el viaje imaginario de hoy recordaron cómo disfrutaron juntos de ${shortActivity}.${pause} Paso a paso, todos escucharon la señal suave del viento entre los árboles y compartieron el camino con calma, cuidado y respeto.${pause} A veces caminaban lento sobre el pasto blando, a veces se detenían un instante a observar el cielo, y siempre se acompañaban con miradas tranquilas y sonrisas suaves que llenaban la sala de confianza.`
+    : `En su paseo imaginario, ${protagonist} recordó con alegría lo bien que jugó con ${shortActivity}.${pause} Con mucha calma y sin apuro, fue descubriendo cada textura, cada movimiento suave y cada pausa agradable del camino.${pause} Cuando el viento tibio soplaba una señal tranquila, ${protagonist} se detenía a escuchar, observaba lo que tenía alrededor y volvía a avanzar con pasos firmes, seguros y serenos.`;
+
+  const body2 = isGroup
+    ? `En ese bosque tibio y silencioso florecieron sensaciones lindas de ${shortEmotion}.${pause} Las hojas verdes de los árboles se mecían lento, lento, lento, acompañando el ritmo de cada pequeño explorador.${pause} Juntos descubrieron lo hermoso que es ${shortGoal}, sin correr, cuidando con ternura el turno de cada amigo y notando cómo el cuerpo se siente más tranquilo cuando todos respiran al mismo ritmo pausado.`
+    : `Poco a poco, su corazón fue sintiendo ${shortEmotion}.${pause} Una brisa tibia y amable pasaba como una manta liviana sobre sus hombros, su pecho y sus manos abiertas.${pause} Así, paso a paso y con mucha dulzura, recordó que también puede ${shortGoal}, siempre a su propio ritmo, sin apuro, escuchando las señales suaves de su cuerpo y confiando en todo lo que logra día a día.`;
+
+  const sensoryCalm = isGroup
+    ? `Ahora el bosque entero se prepara lentamente para descansar.${pause} La luz baja un poquito más, como una nube suave que cubre el sol con ternura.${pause} Cada pequeño explorador suelta sus dedos y sus manos, deja caer los hombros pesados y permite que sus piernas descansen como nubes tibias sobre la colchoneta.${pause} Nadie necesita hacer ruido ni moverse rápido; todos escuchan solamente el sonido tranquilo y parejo de la respiración compartida en la sala.${pause} Suave, muy suave, el cuerpo entero se vuelve tibio, quieto y liviano.`
+    : `Ahora el rincón entero se prepara lentamente para descansar.${pause} La luz baja un poquito más, como una nube suave que cubre la tarde con ternura.${pause} ${protagonist} suelta sus dedos y sus manos, deja caer los hombros hacia la tierra y siente sus piernas tibias, quietas y pesadas sobre la colchoneta.${pause} Su pecho sube y baja como una ola tranquila en la orilla del mar.${pause} Sube despacio, baja despacio, una y otra vez, llenando todo su cuerpo de silencio, calor y descanso.`;
+
+  const closing = isGroup
+    ? `Inspiramos suave por la nariz, como oliendo una flor tibia del jardín...${pause} y soltamos el aire muy despacito por la boca, como soplando una pluma blanca que flota en el aire.${pause} Lo repetimos una vez más: entra aire limpio y tranquilo... sale lento todo el cansancio del día.${pause} En este círculo tibio y sereno, todos descansan en calma, seguros, acompañados y contentos.`
+    : `Inhala suave por la nariz, como oliendo una flor tibia del jardín...${pause} y exhala muy despacito por la boca, como soplando una pluma blanca que flota en el aire.${pause} Lo repetimos una vez más: entra aire limpio y tranquilo... sale lento todo el cansancio del día.${pause} ${protagonist} descansa en calma, seguro, abrigado y feliz.`;
+
+  const extraMedium =
+    payload.duration === 'medio'
+      ? `\n\nEscucha por un momento el silencio amable de la sala.${pause} Siente cómo los pies descansan sin fuerza, cómo las rodillas se sueltan, cómo la espalda se apoya completa sobre el suelo tibio y cómo la frente y los párpados se suavizan por completo.${pause} Una última ola de aire fresco recorre despacito la nariz, el pecho y la pancita, trayendo calma a cada pensamiento.${pause} Entra aire suave... sale aire lento... todo el cuerpo está tranquilo, descansado y en paz.`
+      : '';
+
+  const storyText = sanitizeStoryText([intro, body1, body2, sensoryCalm, closing].join('\n\n') + extraMedium);
+  const wordCount = countStoryWords(storyText);
+  const breathingClosingCue = isGroup
+    ? 'Inhalamos suave en grupo como una flor tibia... exhalamos lento como una pluma blanca.'
+    : 'Inhala suave por la nariz como una flor tibia... exhala lento sintiendo tu cuerpo en la colchoneta.';
+
+  return {
+    title,
+    storyText,
+    wordCount,
+    readingMinutes: Math.max(3, Math.round(wordCount / 100)),
+    breathingClosingCue
   };
 }
 

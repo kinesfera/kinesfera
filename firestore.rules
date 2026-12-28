@@ -156,6 +156,24 @@ service cloud.firestore {
         allow list: if isOwner(userId);
         allow get, write: if isOwner(userId) && isValidId(meetingId);
       }
+
+      // Objetivos Medibles por usuario (vinculados a HINE, hitos, áreas o notas)
+      match /measurableGoals/{goalId} {
+        allow list: if isOwner(userId);
+        allow get, write: if isOwner(userId) && isValidId(goalId);
+      }
+
+      // Agenda mínima semanal (usuarios y grupos de taller)
+      match /scheduleEntries/{entryId} {
+        allow list: if isOwner(userId);
+        allow get, write: if isOwner(userId) && isValidId(entryId);
+      }
+
+      // Propuestas guardadas de "Sesión de hoy" (editadas o descartadas)
+      match /sessionProposals/{proposalId} {
+        allow list: if isOwner(userId);
+        allow get, write: if isOwner(userId) && isValidId(proposalId);
+      }
     }
   }
 }

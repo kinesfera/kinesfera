@@ -18,7 +18,10 @@ import {
   AdaptiveWeeklyPlanRecord,
   RelaxationStoryRecord,
   AutoMonthlyContentPlan,
-  SchoolMeetingRecord
+  SchoolMeetingRecord,
+  MeasurableGoalRecord,
+  ScheduleEntry,
+  SessionProposalRecord
 } from '../types';
 import { PatientProgressSheet } from './PatientProgressSheet';
 import { PatientEvaluationForm } from './PatientEvaluationForm';
@@ -30,6 +33,8 @@ import { LibraryManagementView } from './LibraryManagementView';
 import { SPMEvaluationSection } from './SPMEvaluationSection';
 import { PsychomotorWorkshopsView } from './PsychomotorWorkshopsView';
 import { SchoolMeetingsView } from './SchoolMeetingsView';
+import { GoalEvolutionView } from './GoalEvolutionView';
+import { TodaySessionView } from './TodaySessionView';
 import { clinicalStorage } from '../utils/clinicalStorage';
 import { formatDateDMY } from '../utils/ageHelper';
 import { parseDateSortable } from '../utils/progressReportHelper';
@@ -60,7 +65,9 @@ import {
   ClipboardCheck,
   Loader2,
   Activity,
-  School
+  School,
+  Target,
+  Calendar
 } from 'lucide-react';
 
 interface ClinicalPortalViewProps {
@@ -84,6 +91,9 @@ interface ClinicalPortalViewProps {
   relaxationStories?: RelaxationStoryRecord[];
   autoMonthlyPlans?: AutoMonthlyContentPlan[];
   schoolMeetings?: SchoolMeetingRecord[];
+  measurableGoals?: MeasurableGoalRecord[];
+  scheduleEntries?: ScheduleEntry[];
+  sessionProposals?: SessionProposalRecord[];
   onAssignExercise: (patientId: string, exerciseId: 'squats' | 'kneeTouch' | 'armsUp') => void;
   onCreateReport: (newReport: Report) => void;
   onAddProgressNote: (note: Omit<ProgressNote, 'id'>) => void;
@@ -102,6 +112,11 @@ interface ClinicalPortalViewProps {
   onSaveAutoMonthlyPlan?: (plan: AutoMonthlyContentPlan) => Promise<void> | void;
   onSaveSchoolMeeting?: (meeting: SchoolMeetingRecord) => Promise<void> | void;
   onDeleteSchoolMeeting?: (meetingId: string) => Promise<void> | void;
+  onSaveMeasurableGoal?: (goal: MeasurableGoalRecord) => Promise<void> | void;
+  onDeleteMeasurableGoal?: (goalId: string) => Promise<void> | void;
+  onSaveScheduleEntry?: (entry: ScheduleEntry) => Promise<void> | void;
+  onDeleteScheduleEntry?: (entryId: string) => Promise<void> | void;
+  onSaveSessionProposal?: (proposal: SessionProposalRecord) => Promise<void> | void;
   onClearAllPatients?: () => void;
 }
 
@@ -126,6 +141,9 @@ export const ClinicalPortalView: React.FC<ClinicalPortalViewProps> = ({
   relaxationStories = [],
   autoMonthlyPlans = [],
   schoolMeetings = [],
+  measurableGoals = [],
+  scheduleEntries = [],
+  sessionProposals = [],
   onAssignExercise,
   onCreateReport,
   onAddProgressNote,
@@ -144,9 +162,15 @@ export const ClinicalPortalView: React.FC<ClinicalPortalViewProps> = ({
   onSaveAutoMonthlyPlan,
   onSaveSchoolMeeting,
   onDeleteSchoolMeeting,
+  onSaveMeasurableGoal,
+  onDeleteMeasurableGoal,
+  onSaveScheduleEntry,
+  onDeleteScheduleEntry,
+  onSaveSessionProposal,
   onClearAllPatients
 }) => {
-  const [activeSubTab, setActiveSubTab] = useState<'add_patient_eval' | 'workshops' | 'comprehensive_report' | 'progress_report' | 'spm_eval' | 'library' | 'progress_sheet' | 'niche_trends' | 'marketing_growth' | 'school_meetings'>('add_patient_eval');
+  const [activeSubTab, setActiveSubTab] = useState<'add_patient_eval' | 'workshops' | 'comprehensive_report' | 'progress_report' | 'spm_eval' | 'library' | 'progress_sheet' | 'niche_trends' | 'marketing_growth' | 'school_meetings' | 'goal_evolution' | 'today_session'>('add_patient_eval');
+  const [preloadedNoteLaunch, setPreloadedNoteLaunch] = useState<{ patientId: string; goals: string[]; nonce: number } | null>(null);
   
   // Clinician customizable profile in localStorage (Starts blank or customized by the clinician)
   const [profName, setProfName] = useState(() => {
@@ -708,6 +732,38 @@ export const ClinicalPortalView: React.FC<ClinicalPortalViewProps> = ({
             )}
           </button>
 
+          {/* TAB 11: Evolución de objetivos (incluye vínculo HINE) */}
+          <button
+            onClick={() => setActiveSubTab('goal_evolution')}
+            className={`flex items-center gap-2 px-3.5 py-2.5 text-xs font-bold rounded-xl transition-all cursor-pointer ${
+              activeSubTab === 'goal_evolution'
+                ? 'bg-indigo-700 text-white shadow-xs ring-2 ring-indigo-400/50'
+                : 'text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200'
+            }`}
+          >
+            <Target className="w-4 h-4 text-indigo-400" />
+            <span>11. Evolución de objetivos</span>
+            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-md bg-indigo-200/80 text-indigo-950">
+              {measurableGoals.length}
+            </span>
+          </button>
+
+          {/* TAB 12: Sesión de hoy (Agenda mínima + Propuestas por reglas) */}
+          <button
+            onClick={() => setActiveSubTab('today_session')}
+            className={`flex items-center gap-2 px-3.5 py-2.5 text-xs font-bold rounded-xl transition-all cursor-pointer ${
+              activeSubTab === 'today_session'
+                ? 'bg-cyan-700 text-white shadow-xs ring-2 ring-cyan-400/50'
+                : 'text-cyan-800 bg-cyan-50 hover:bg-cyan-100 border border-cyan-200'
+            }`}
+          >
+            <Calendar className="w-4 h-4 text-cyan-500" />
+            <span>12. Sesión de hoy</span>
+            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-md bg-cyan-200/80 text-cyan-950">
+              {scheduleEntries.length}
+            </span>
+          </button>
+
         </div>
       </div>
 
@@ -841,6 +897,7 @@ export const ClinicalPortalView: React.FC<ClinicalPortalViewProps> = ({
           progressNotes={progressNotes}
           comprehensiveReports={comprehensiveReports}
           progressReports={progressReports}
+          measurableGoals={measurableGoals}
           onSaveProgressReport={(rep) => onSaveProgressReport?.(rep)}
           onDeleteProgressReport={(id) => onDeleteProgressReport?.(id)}
           onUpdatePatient={onUpdatePatient}
@@ -959,6 +1016,8 @@ export const ClinicalPortalView: React.FC<ClinicalPortalViewProps> = ({
           onDeleteRelaxationStory={onDeleteRelaxationStory}
           onSaveAdaptivePlan={onSaveAdaptiveWeeklyPlan}
           onOpenProgressReport={() => setActiveSubTab('progress_report')}
+          preloadedLaunch={preloadedNoteLaunch}
+          onPreloadedLaunchConsumed={() => setPreloadedNoteLaunch(null)}
           clinicianName={profName}
           clinicianSpecialty={profSpecialty}
           clinicianInstitution={profInstitution}
@@ -1021,6 +1080,54 @@ export const ClinicalPortalView: React.FC<ClinicalPortalViewProps> = ({
           clinicianName={profName || 'Klgo. Profesional Tratante'}
           clinicianSpecialty={profSpecialty}
           institution={profInstitution}
+        />
+      )}
+
+      {/* ========================================================================= */}
+      {/* VISTA 11: Evolución de objetivos (incluye bebés con HINE)                 */}
+      {/* ========================================================================= */}
+      {activeSubTab === 'goal_evolution' && (
+        <GoalEvolutionView
+          uid={auth.currentUser?.uid || clinician.id}
+          patients={patients}
+          selectedPatientId={selectedPatientId}
+          onSelectPatient={setSelectedPatientId}
+          evaluationsData={evaluationsData}
+          comprehensiveReports={comprehensiveReports}
+          progressNotes={progressNotes}
+          measurableGoals={measurableGoals}
+          onSaveGoal={(g) => onSaveMeasurableGoal?.(g)}
+          onDeleteGoal={(id) => onDeleteMeasurableGoal?.(id)}
+        />
+      )}
+
+      {/* ========================================================================= */}
+      {/* VISTA 12: Sesión de hoy (Agenda mínima + Propuestas por reglas)           */}
+      {/* ========================================================================= */}
+      {activeSubTab === 'today_session' && (
+        <TodaySessionView
+          uid={auth.currentUser?.uid || clinician.id}
+          patients={patients}
+          evaluationsData={evaluationsData}
+          comprehensiveReports={comprehensiveReports}
+          progressNotes={progressNotes}
+          measurableGoals={measurableGoals}
+          workshopGroups={workshopGroups}
+          workshopParticipants={workshopParticipants}
+          workshopEvaluations={workshopEvaluations}
+          workshopSessions={workshopSessions}
+          relaxationStories={relaxationStories}
+          scheduleEntries={scheduleEntries}
+          sessionProposals={sessionProposals}
+          onSaveScheduleEntry={(e) => onSaveScheduleEntry?.(e)}
+          onDeleteScheduleEntry={(id) => onDeleteScheduleEntry?.(id)}
+          onSaveSessionProposal={(p) => onSaveSessionProposal?.(p)}
+          onStartIndividualGuidedNote={(patientId, goals) => {
+            setSelectedPatientId(patientId);
+            setPreloadedNoteLaunch({ patientId, goals, nonce: Date.now() });
+            setActiveSubTab('progress_sheet');
+          }}
+          onOpenWorkshopTab={() => setActiveSubTab('workshops')}
         />
       )}
 

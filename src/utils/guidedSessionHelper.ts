@@ -453,7 +453,7 @@ export function extractGuidedPhaseEvidenceForReport(note: ProgressNote): {
   const phaseHighlights: string[] = [];
   const phaseConcerns: string[] = [];
 
-  if (!g.phase1Circle.skipped) {
+  if (g.phase1Circle && !g.phase1Circle.skipped) {
     if (g.phase1Circle.satInCircle === 'si' && g.phase1Circle.attentionLevel === 'alta') {
       phaseHighlights.push(`[${dateDMY}] Fase 1 (Círculo): buena atención y permanencia en círculo.`);
     }
@@ -464,7 +464,7 @@ export function extractGuidedPhaseEvidenceForReport(note: ProgressNote): {
     }
   }
 
-  if (!g.phase2Play.skipped) {
+  if (g.phase2Play && !g.phase2Play.skipped) {
     if (g.phase2Play.movementStatus === 'logrado' || g.phase2Play.metSessionGoals === 'Mejoró') {
       phaseHighlights.push(
         `[${dateDMY}] Fase 2 (Juego): ${g.phase2Play.playAndMaterials ? sanitizeGuidedText(g.phase2Play.playAndMaterials) : 'desempeño motriz logrado'}.`
@@ -477,7 +477,7 @@ export function extractGuidedPhaseEvidenceForReport(note: ProgressNote): {
     }
   }
 
-  if (!g.phase3Representation.skipped) {
+  if (g.phase3Representation && !g.phase3Representation.skipped) {
     if (g.phase3Representation.couldExpressPlay === 'si') {
       phaseHighlights.push(
         `[${dateDMY}] Fase 3 (Representación): expresó lo jugado (${labelRepresentationTypes(g.phase3Representation.representationTypes) || 'registro activo'}).`
@@ -487,7 +487,7 @@ export function extractGuidedPhaseEvidenceForReport(note: ProgressNote): {
     }
   }
 
-  if (!g.phase4Relaxation.skipped) {
+  if (g.phase4Relaxation && !g.phase4Relaxation.skipped) {
     if (g.phase4Relaxation.acceptedActivity === 'logro') {
       phaseHighlights.push(`[${dateDMY}] Fase 4 (Relajación): logró regulación corporal y calma.`);
     } else if (g.phase4Relaxation.acceptedActivity === 'no_logro') {
@@ -495,7 +495,7 @@ export function extractGuidedPhaseEvidenceForReport(note: ProgressNote): {
     }
   }
 
-  if (!g.phase5TidyUp.skipped) {
+  if (g.phase5TidyUp && !g.phase5TidyUp.skipped) {
     if (g.phase5TidyUp.participation === 'activa' && g.phase5TidyUp.followedTidyInstruction === 'si') {
       phaseHighlights.push(`[${dateDMY}] Fase 5 (Orden): participación activa en orden y transición.`);
     } else if (g.phase5TidyUp.participation === 'no_participo') {
@@ -503,10 +503,10 @@ export function extractGuidedPhaseEvidenceForReport(note: ProgressNote): {
     }
   }
 
-  if (g.closing.highlightedAchievements?.trim()) {
+  if (g.closing?.highlightedAchievements?.trim()) {
     phaseHighlights.push(`[${dateDMY}] Logro destacado: ${sanitizeGuidedText(g.closing.highlightedAchievements)}`);
   }
-  if (g.closing.difficulties?.trim()) {
+  if (g.closing?.difficulties?.trim()) {
     phaseConcerns.push(`[${dateDMY}] Dificultad observada: ${sanitizeGuidedText(g.closing.difficulties)}`);
   }
 

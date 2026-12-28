@@ -6,6 +6,7 @@ import {
   DaFonsecaBPM,
   GoalAchievementStatus,
   HineEvaluationRecord,
+  MeasurableGoalRecord,
   PatientAnamnesis,
   ProgressChartSeries,
   ProgressGoalAnalysis,
@@ -23,6 +24,7 @@ import { evaluateHINE, resolveHineEvaluations } from './hineHelper';
 import { resolveClinicalSPMForDisplay } from './spmScoringHelper';
 import { getSPMQuestions } from '../data/spmQuestionnaires';
 import { extractGuidedPhaseEvidenceForReport, sanitizeGuidedText } from './guidedSessionHelper';
+import { evaluateMeasurableGoal } from './goalEvolutionHelper';
 
 export function sanitizeFamilyLanguage(text: string): string {
   return (text || '')
@@ -328,13 +330,13 @@ function analyzeGoalsAgainstNotes(
       const gs = note.guidedSession;
       const guidedBodyText = gs
         ? [
-            !gs.phase1Circle.skipped ? gs.phase1Circle.observation || '' : '',
-            !gs.phase2Play.skipped ? `${gs.phase2Play.playAndMaterials || ''} ${gs.phase2Play.workedAndResponse || ''} ${gs.phase2Play.observation || ''}` : '',
-            !gs.phase3Representation.skipped ? gs.phase3Representation.observation || '' : '',
-            !gs.phase4Relaxation.skipped ? gs.phase4Relaxation.corporalEmotionalResponse || '' : '',
-            !gs.phase5TidyUp.skipped ? gs.phase5TidyUp.observation || '' : '',
-            gs.closing.highlightedAchievements || '',
-            gs.closing.difficulties || ''
+            gs.phase1Circle && !gs.phase1Circle.skipped ? gs.phase1Circle.observation || '' : '',
+            gs.phase2Play && !gs.phase2Play.skipped ? `${gs.phase2Play.playAndMaterials || ''} ${gs.phase2Play.workedAndResponse || ''} ${gs.phase2Play.observation || ''}` : '',
+            gs.phase3Representation && !gs.phase3Representation.skipped ? gs.phase3Representation.observation || '' : '',
+            gs.phase4Relaxation && !gs.phase4Relaxation.skipped ? gs.phase4Relaxation.corporalEmotionalResponse || '' : '',
+            gs.phase5TidyUp && !gs.phase5TidyUp.skipped ? gs.phase5TidyUp.observation || '' : '',
+            gs.closing?.highlightedAchievements || '',
+            gs.closing?.difficulties || ''
           ].join(' ')
         : '';
 
@@ -345,7 +347,7 @@ function analyzeGoalsAgainstNotes(
       if (explicitGoalHit || matchedOutcome || bodyHit) {
         const rawExcerpt =
           matchedOutcome?.detail ||
-          (gs && !gs.phase2Play.skipped && gs.phase2Play.workedAndResponse?.trim()) ||
+          (gs?.phase2Play && !gs.phase2Play.skipped && gs.phase2Play.workedAndResponse?.trim()) ||
           note.sessionObservations?.trim() ||
           note.notes?.trim() ||
           '';
@@ -619,6 +621,7 @@ export function buildProgressReportDraft(params: {
   hineHistory?: HineEvaluationRecord[];
   spmRecords?: SPMEvaluationRecord[];
   previousReports?: ProgressReportRecord[];
+  measurableGoals?: MeasurableGoalRecord[];
   clinicianName?: string;
   clinicianSpecialty?: string;
   clinicianRegistry?: string;
@@ -633,6 +636,7 @@ export function buildProgressReportDraft(params: {
     hineHistory = [],
     spmRecords = [],
     previousReports = [],
+    measurableGoals = [],
     clinicianName = 'Aldo Olivares Araya',
     clinicianSpecialty = 'Kinesiología Pediátrica y Psicomotricidad',
     clinicianRegistry = 'Registro SIS 515956',
@@ -707,7 +711,49 @@ export function buildProgressReportDraft(params: {
   // B) ANÁLISIS POR OBJETIVO Y PATRONES EN NOTAS DE PROGRESO
   // --------------------------------------------------------------------------
   const initialGoals = collectInitialGoals(initialCompReport, effectiveEvaluations, patientNotesAll);
-  const goalAnalyses = analyzeGoalsAgainstNotes(initialGoals, periodNotes.length > 0 ? periodNotes : patientNotesAll);
+  const baseGoalAnalyses = analyzeGoalsAgainstNotes(initialGoals, periodNotes.length > 0 ? periodNotes : patientNotesAll);
+  const patientMeasurableGoals = measurableGoals.filter(
+    g => g.patientId === patient.id && g.active !== false
+  );
+  const goalAnalyses: ProgressGoalAnalysis[] = [...baseGoalAnalyses];
+  if (patientMeasurableGoals.length > 0) {
+    const existingNorm = new Set(goalAnalyses.map(g => normalizeTextForMatch(g.goalText)));
+    patientMeasurableGoals.forEach(mg => {
+      const ev = evaluateMeasurableGoal({
+        goal: mg,
+        patientNotes: periodNotes.length > 0 ? periodNotes : patientNotesAll,
+        hineHistory,
+        embeddedHineExam: effectiveEvaluations?.hineExam,
+        fallbackEvalDate: effectiveEvaluations?.evaluationDate
+      });
+      const normText = normalizeTextForMatch(mg.text);
+      const hineSnippet = ev.hineRows.length > 0
+        ? ` | HINE: ${ev.hineRows.map(r => `${r.label} (${r.initialDisplay} → ${r.currentDisplay})`).join('; ')}`
+        : '';
+      const evidenceStr = `${ev.lastEvidenceText}${hineSnippet}`.trim();
+      const matchedIdx = goalAnalyses.findIndex(g => normalizeTextForMatch(g.goalText) === normText);
+      const item: ProgressGoalAnalysis = {
+        id: mg.id,
+        goalText: mg.text,
+        source: mg.source === 'informe_inicial' ? 'Informe Inicial' : 'Sesiones',
+        status: ev.effectiveStatus,
+        evidenceFromNotes: evidenceStr,
+        sessionDatesMatched: ev.timeline.map(t => t.date).filter(Boolean).slice(0, 6),
+        whatRemains:
+          ev.effectiveStatus === 'Logrado'
+            ? 'Mantención breve en próximas sesiones.'
+            : ev.effectiveStatus === 'Retroceso'
+            ? 'Priorizar y simplificar apoyos en próximas sesiones.'
+            : 'Continuar seguimiento con indicador vinculado.'
+      };
+      if (matchedIdx >= 0) {
+        goalAnalyses[matchedIdx] = item;
+      } else if (!existingNorm.has(normText)) {
+        goalAnalyses.push(item);
+        existingNorm.add(normText);
+      }
+    });
+  }
   const sessionPatterns = detectSessionPatterns(
     periodNotes.length > 0 ? periodNotes : patientNotesAll,
     goalAnalyses,

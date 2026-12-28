@@ -4,6 +4,8 @@ export const CLIENT_RETRYING_MESSAGE = 'Servicio ocupado, reintentando…';
 export const CLIENT_NOT_FOUND_MESSAGE = 'Función de IA no encontrada (revisar despliegue)';
 export const CLIENT_AUTH_ERROR_MESSAGE = 'Clave inválida o sin permiso';
 export const CLIENT_RATE_LIMIT_MESSAGE = 'Límite de uso alcanzado';
+export const CLIENT_QUOTA_EXHAUSTED_MESSAGE =
+  'Límite de uso alcanzado: la cuota de la clave de API de Gemini está agotada. Revisa tu plan o facturación en Settings > Secrets o espera a que se restablezca la cuota.';
 export const CLIENT_HIGH_DEMAND_MESSAGE = 'Servicio con alta demanda';
 export const CLIENT_MISSING_KEY_MESSAGE =
   'Falta configurar GEMINI_API_KEY en el servidor (Vercel > Settings > Environment Variables o AI Studio > Settings > Secrets).';
@@ -90,6 +92,11 @@ export function mapAiHttpErrorToUserMessage(
   if (code === 'MISSING_API_KEY') return CLIENT_MISSING_KEY_MESSAGE;
   if (statusCode === 404) return CLIENT_NOT_FOUND_MESSAGE;
   if (statusCode === 401 || statusCode === 403) return CLIENT_AUTH_ERROR_MESSAGE;
+  if (code === 'AI_QUOTA_EXHAUSTED') {
+    return fallbackMessage && !/alta demanda/i.test(fallbackMessage)
+      ? fallbackMessage
+      : CLIENT_QUOTA_EXHAUSTED_MESSAGE;
+  }
   if (statusCode === 429) return CLIENT_RATE_LIMIT_MESSAGE;
   if (statusCode === 503) return CLIENT_HIGH_DEMAND_MESSAGE;
   if (statusCode === 504) return CLIENT_TIMEOUT_MESSAGE;
@@ -231,7 +238,7 @@ export async function callAiEndpointWithResilience<T>(params: {
         tech
       );
 
-      if (code !== 'MISSING_API_KEY' && attempt < delays.length) {
+      if (code !== 'MISSING_API_KEY' && code !== 'AI_QUOTA_EXHAUSTED' && attempt < delays.length) {
         params.onStatusChange?.(CLIENT_RETRYING_MESSAGE);
         await doSleep(delays[attempt]);
         continue;

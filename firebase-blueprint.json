@@ -386,6 +386,61 @@
         "updatedAt": { "type": "string", "description": "Last updated timestamp" }
       },
       "required": ["id", "userId", "patientId", "meetingDate"]
+    },
+    "MeasurableGoal": {
+      "title": "MeasurableGoal",
+      "description": "Measurable therapeutic goal per patient linked to HINE items/sections, motor milestones, psychomotor areas, or progress note observations",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Goal ID" },
+        "userId": { "type": "string", "description": "Owner clinician UID" },
+        "patientId": { "type": "string", "description": "Patient ID" },
+        "text": { "type": "string", "description": "Measurable goal text" },
+        "area": { "type": "string", "description": "Clinical area" },
+        "trackingIndicatorType": { "type": "string", "description": "hine_section | hine_item | motor_milestone | psychomotor_area | progress_note" },
+        "linkedHineSectionKeys": { "type": "array", "description": "Optional linked HINE sections" },
+        "linkedHineItemKeys": { "type": "array", "description": "Optional linked HINE item keys" },
+        "statusOverride": { "type": "string", "description": "Optional clinician status override" },
+        "createdDate": { "type": "string", "description": "Creation date YYYY-MM-DD" },
+        "updatedAt": { "type": "string", "description": "Last updated timestamp" }
+      },
+      "required": ["id", "userId", "patientId", "text"]
+    },
+    "ScheduleEntry": {
+      "title": "ScheduleEntry",
+      "description": "Minimal weekly agenda entry for an individual patient or psychomotor workshop group",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Schedule entry ID" },
+        "userId": { "type": "string", "description": "Owner clinician UID" },
+        "targetType": { "type": "string", "description": "paciente or taller" },
+        "patientId": { "type": "string", "description": "Patient ID if individual" },
+        "groupId": { "type": "string", "description": "Workshop group ID if taller" },
+        "targetName": { "type": "string", "description": "Display label" },
+        "dayOfWeek": { "type": "number", "description": "Day of week (0=Sun..6=Sat)" },
+        "time": { "type": "string", "description": "Scheduled start time HH:MM" },
+        "weeklyFrequency": { "type": "number", "description": "Weekly frequency" },
+        "sessionStatus": { "type": "string", "description": "programada | en_curso | realizada | reprogramada | cancelada" },
+        "updatedAt": { "type": "string", "description": "Last updated timestamp" }
+      },
+      "required": ["id", "userId", "targetType", "targetName", "time"]
+    },
+    "SessionProposal": {
+      "title": "SessionProposal",
+      "description": "Rule-based Today's Session proposal per scheduled patient or workshop group with clinician edit/discard persistence",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Proposal ID" },
+        "userId": { "type": "string", "description": "Owner clinician UID" },
+        "date": { "type": "string", "description": "Target date YYYY-MM-DD" },
+        "targetType": { "type": "string", "description": "paciente or taller" },
+        "patientId": { "type": "string", "description": "Patient ID if individual" },
+        "groupId": { "type": "string", "description": "Group ID if taller" },
+        "status": { "type": "string", "description": "activa | editada | descartada" },
+        "activitiesByPhase": { "type": "array", "description": "3-5 phase-organized psychomotor activities" },
+        "updatedAt": { "type": "string", "description": "Last updated timestamp" }
+      },
+      "required": ["id", "userId", "date", "targetType", "status"]
     }
   },
   "firestore": {
@@ -460,6 +515,18 @@
     "/users/{userId}/migrationMeta/{metaId}": {
       "schema": "MigrationMeta",
       "description": "Migration metadata tracking local storage sync to Firestore"
+    },
+    "/users/{userId}/measurableGoals/{goalId}": {
+      "schema": "MeasurableGoal",
+      "description": "Measurable goals and HINE/note tracking links per patient"
+    },
+    "/users/{userId}/scheduleEntries/{entryId}": {
+      "schema": "ScheduleEntry",
+      "description": "Minimal weekly agenda entries for patients and workshop groups"
+    },
+    "/users/{userId}/sessionProposals/{proposalId}": {
+      "schema": "SessionProposal",
+      "description": "Persisted Today's Session proposals edited or discarded by the clinician"
     }
   }
 }

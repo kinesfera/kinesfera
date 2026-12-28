@@ -64,6 +64,7 @@ interface GuidedSessionWizardProps {
   initialDate: string;
   defaultSessionNumber: number;
   availableObjectives: string[];
+  preloadedObjectives?: string[];
   existingGuidedSession?: GuidedSessionData | null;
   // Optional payment defaults (for individual patient)
   initialPaymentMethod?: PaymentMethod;
@@ -104,6 +105,7 @@ export const GuidedSessionWizard: React.FC<GuidedSessionWizardProps> = ({
   initialDate,
   defaultSessionNumber,
   availableObjectives,
+  preloadedObjectives,
   existingGuidedSession,
   initialPaymentMethod = 'Efectivo',
   initialPaymentStatus = 'Pagado',
@@ -167,13 +169,14 @@ export const GuidedSessionWizard: React.FC<GuidedSessionWizardProps> = ({
       targetType,
       sessionNumber: defaultSessionNumber,
       groupId,
-      groupName: targetType === 'taller' ? subjectName : undefined
+      groupName: targetType === 'taller' ? subjectName : undefined,
+      selectedObjectives: preloadedObjectives && preloadedObjectives.length > 0 ? preloadedObjectives : undefined
     });
   });
 
-  // Restore saved local draft on mount for new notes
+  // Restore saved local draft on mount for new notes (unless launched with preloaded objectives from Sesión de hoy)
   useEffect(() => {
-    if (isEditing || existingGuidedSession) return;
+    if (isEditing || existingGuidedSession || (preloadedObjectives && preloadedObjectives.length > 0)) return;
     try {
       const raw = localStorage.getItem(draftStorageKey);
       if (!raw) return;

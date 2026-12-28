@@ -21,7 +21,10 @@ import {
   AdaptiveWeeklyPlanRecord,
   RelaxationStoryRecord,
   AutoMonthlyContentPlan,
-  SchoolMeetingRecord
+  SchoolMeetingRecord,
+  MeasurableGoalRecord,
+  ScheduleEntry,
+  SessionProposalRecord
 } from './types';
 import { 
   INITIAL_EXERCISES, 
@@ -96,6 +99,11 @@ export default function App() {
   const [relaxationStories, setRelaxationStories] = useState<RelaxationStoryRecord[]>([]);
   const [autoMonthlyPlans, setAutoMonthlyPlans] = useState<AutoMonthlyContentPlan[]>([]);
   const [schoolMeetings, setSchoolMeetings] = useState<SchoolMeetingRecord[]>([]);
+
+  // Evolución de objetivos medibles, Agenda mínima y Sesión de hoy
+  const [measurableGoals, setMeasurableGoals] = useState<MeasurableGoalRecord[]>([]);
+  const [scheduleEntries, setScheduleEntries] = useState<ScheduleEntry[]>([]);
+  const [sessionProposals, setSessionProposals] = useState<SessionProposalRecord[]>([]);
 
   // Active view & role
   const [currentRole, setCurrentRole] = useState<UserRole>('Profesionales Clínicos');
@@ -276,6 +284,18 @@ export default function App() {
       setSchoolMeetings(remoteMeetings);
     });
 
+    const unsubMeasurableGoals = firebaseClinicalService.subscribeMeasurableGoals(uid, (remoteGoals) => {
+      setMeasurableGoals(remoteGoals);
+    });
+
+    const unsubScheduleEntries = firebaseClinicalService.subscribeScheduleEntries(uid, (remoteEntries) => {
+      setScheduleEntries(remoteEntries);
+    });
+
+    const unsubSessionProposals = firebaseClinicalService.subscribeSessionProposals(uid, (remoteProposals) => {
+      setSessionProposals(remoteProposals);
+    });
+
     return () => {
       unsubPatients();
       unsubAnamnesis();
@@ -293,6 +313,9 @@ export default function App() {
       unsubRelaxationStories();
       unsubAutoMonthlyPlans();
       unsubSchoolMeetings();
+      unsubMeasurableGoals();
+      unsubScheduleEntries();
+      unsubSessionProposals();
     };
   }, [firebaseUser?.uid]);
 
@@ -679,6 +702,50 @@ export default function App() {
     await firebaseClinicalService.deleteSchoolMeeting(uid, meetingId);
   };
 
+  const handleSaveMeasurableGoal = async (goal: MeasurableGoalRecord) => {
+    const uid = ensureReadyForWrite();
+    if (!uid) return;
+    setMeasurableGoals(prev => {
+      const filtered = prev.filter(g => g.id !== goal.id);
+      return [goal, ...filtered];
+    });
+    await firebaseClinicalService.saveMeasurableGoal(uid, goal);
+  };
+
+  const handleDeleteMeasurableGoal = async (goalId: string) => {
+    const uid = ensureReadyForWrite();
+    if (!uid) return;
+    setMeasurableGoals(prev => prev.filter(g => g.id !== goalId));
+    await firebaseClinicalService.deleteMeasurableGoal(uid, goalId);
+  };
+
+  const handleSaveScheduleEntry = async (entry: ScheduleEntry) => {
+    const uid = ensureReadyForWrite();
+    if (!uid) return;
+    setScheduleEntries(prev => {
+      const filtered = prev.filter(e => e.id !== entry.id);
+      return [...filtered, entry];
+    });
+    await firebaseClinicalService.saveScheduleEntry(uid, entry);
+  };
+
+  const handleDeleteScheduleEntry = async (entryId: string) => {
+    const uid = ensureReadyForWrite();
+    if (!uid) return;
+    setScheduleEntries(prev => prev.filter(e => e.id !== entryId));
+    await firebaseClinicalService.deleteScheduleEntry(uid, entryId);
+  };
+
+  const handleSaveSessionProposal = async (proposal: SessionProposalRecord) => {
+    const uid = ensureReadyForWrite();
+    if (!uid) return;
+    setSessionProposals(prev => {
+      const filtered = prev.filter(p => p.id !== proposal.id);
+      return [proposal, ...filtered];
+    });
+    await firebaseClinicalService.saveSessionProposal(uid, proposal);
+  };
+
   const handleClearAllPatients = () => {
     // Wipe local state only when explicitly requested
     setUsers(prev => prev.filter(u => u.role !== 'Padre/Niño'));
@@ -818,6 +885,9 @@ export default function App() {
             relaxationStories={relaxationStories}
             autoMonthlyPlans={autoMonthlyPlans}
             schoolMeetings={schoolMeetings}
+            measurableGoals={measurableGoals}
+            scheduleEntries={scheduleEntries}
+            sessionProposals={sessionProposals}
             onAssignExercise={handleAssignExercise}
             onCreateReport={handleCreateReport}
             onAddProgressNote={handleAddProgressNote}
@@ -836,6 +906,11 @@ export default function App() {
             onSaveAutoMonthlyPlan={handleSaveAutoMonthlyPlan}
             onSaveSchoolMeeting={handleSaveSchoolMeeting}
             onDeleteSchoolMeeting={handleDeleteSchoolMeeting}
+            onSaveMeasurableGoal={handleSaveMeasurableGoal}
+            onDeleteMeasurableGoal={handleDeleteMeasurableGoal}
+            onSaveScheduleEntry={handleSaveScheduleEntry}
+            onDeleteScheduleEntry={handleDeleteScheduleEntry}
+            onSaveSessionProposal={handleSaveSessionProposal}
             onClearAllPatients={handleClearAllPatients}
           />
         ) : (

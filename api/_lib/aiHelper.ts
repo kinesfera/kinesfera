@@ -3,13 +3,15 @@
 // Cambia los modelos aquí en un solo lugar cuando sea necesario.
 // ============================================================================
 
-export const GEMINI_PRIMARY_MODEL = 'gemini-4-hydrogen';
+export const GEMINI_PRIMARY_MODEL = 'gemini-helium';
 export const GEMINI_FALLBACK_MODEL = 'gemini-3.5-flash-lite';
 export const GEMINI_RETRY_DELAYS_MS: readonly number[] = [2000, 5000, 10000];
 
 export const AI_RETRYING_STATUS_MESSAGE = 'Servicio ocupado, reintentando…';
 export const AI_HIGH_DEMAND_USER_MESSAGE = 'Servicio con alta demanda';
 export const AI_RATE_LIMIT_USER_MESSAGE = 'Límite de uso alcanzado';
+export const AI_QUOTA_EXHAUSTED_USER_MESSAGE =
+  'Límite de uso alcanzado: la cuota de la clave de API de Gemini está agotada. Revisa tu plan o facturación en Settings > Secrets o espera a que se restablezca la cuota.';
 export const AI_AUTH_USER_MESSAGE = 'Clave inválida o sin permiso';
 export const AI_NOT_FOUND_USER_MESSAGE = 'Función de IA no encontrada (revisar despliegue)';
 export const AI_MISSING_KEY_USER_MESSAGE =
@@ -40,6 +42,7 @@ export function extractErrorMessage(err: unknown): string {
 
 export interface ClassifiedAiError {
   isTransient: boolean;
+  isQuotaExhausted: boolean;
   isAuthError: boolean;
   isModelNotFound: boolean;
   statusCode?: number;
@@ -72,6 +75,7 @@ export function classifyAiError(err: unknown): ClassifiedAiError {
   if (errAny?.code === 'MISSING_API_KEY') {
     return {
       isTransient: false,
+      isQuotaExhausted: false,
       isAuthError: false,
       isModelNotFound: false,
       statusCode: 500,
@@ -93,6 +97,7 @@ export function classifyAiError(err: unknown): ClassifiedAiError {
   if (isAuthError) {
     return {
       isTransient: false,
+      isQuotaExhausted: false,
       isAuthError: true,
       isModelNotFound: false,
       statusCode: statusFromObj === 401 ? 401 : 403,
@@ -111,8 +116,28 @@ export function classifyAiError(err: unknown): ClassifiedAiError {
     upper.includes('QUOTA');
 
   if (is429) {
+    const isQuotaExhausted =
+      upper.includes('EXCEEDED YOUR CURRENT QUOTA') ||
+      upper.includes('CHECK YOUR PLAN AND BILLING') ||
+      upper.includes('INSUFFICIENT_QUOTA') ||
+      upper.includes('BILLING');
+
+    if (isQuotaExhausted) {
+      return {
+        isTransient: false,
+        isQuotaExhausted: true,
+        isAuthError: false,
+        isModelNotFound: false,
+        statusCode: 429,
+        code: 'AI_QUOTA_EXHAUSTED',
+        userMessage: AI_QUOTA_EXHAUSTED_USER_MESSAGE,
+        rawMessage
+      };
+    }
+
     return {
       isTransient: true,
+      isQuotaExhausted: false,
       isAuthError: false,
       isModelNotFound: false,
       statusCode: 429,
@@ -133,6 +158,7 @@ export function classifyAiError(err: unknown): ClassifiedAiError {
   if (is503) {
     return {
       isTransient: true,
+      isQuotaExhausted: false,
       isAuthError: false,
       isModelNotFound: false,
       statusCode: 503,
@@ -152,6 +178,7 @@ export function classifyAiError(err: unknown): ClassifiedAiError {
     // does not confuse an upstream model 404 with a missing /api route 404.
     return {
       isTransient: false,
+      isQuotaExhausted: false,
       isAuthError: false,
       isModelNotFound: true,
       statusCode: 502,
@@ -171,6 +198,7 @@ export function classifyAiError(err: unknown): ClassifiedAiError {
   if (isTimeout) {
     return {
       isTransient: false,
+      isQuotaExhausted: false,
       isAuthError: false,
       isModelNotFound: false,
       statusCode: 504,
@@ -183,6 +211,7 @@ export function classifyAiError(err: unknown): ClassifiedAiError {
   if (statusFromObj === 400) {
     return {
       isTransient: false,
+      isQuotaExhausted: false,
       isAuthError: false,
       isModelNotFound: false,
       statusCode: 400,
@@ -194,6 +223,7 @@ export function classifyAiError(err: unknown): ClassifiedAiError {
 
   return {
     isTransient: false,
+    isQuotaExhausted: false,
     isAuthError: false,
     isModelNotFound: false,
     statusCode: statusFromObj && statusFromObj >= 400 ? statusFromObj : 500,
@@ -270,13 +300,13 @@ export async function generateContentWithRetryAndFallback<T>(params: {
   const fallbackModel = params.fallbackModel || GEMINI_FALLBACK_MODEL;
   const delays = params.retryDelaysMs || GEMINI_RETRY_DELAYS_MS;
   const sleep = params.sleepFn || defaultSleep;
-  const maxTotalMs = params.maxTotalMs ?? 48000;
+  const maxTotalMs = params.maxTotalMs ?? 45000;
   const startedAt = Date.now();
 
   let retriesUsed = 0;
   let lastError: unknown = null;
 
-  // 1. Primary model with up to 3 automatic retries on 503 / 429
+  // 1. Primary model with up to 3 automatic retries on transient 503 / short-term 429
   for (let attempt = 0; attempt <= delays.length; attempt++) {
     try {
       const result = await params.invokeModel(primaryModel);
@@ -284,23 +314,27 @@ export async function generateContentWithRetryAndFallback<T>(params: {
     } catch (err) {
       lastError = err;
       const check = classifyAiError(err);
-      console.error(
-        `[IA:${params.operationLabel}] Error en modelo primario (${primaryModel}, intento ${
-          attempt + 1
-        }/${delays.length + 1}):`,
-        err
-      );
-
       const isTimeout = check.statusCode === 504 || check.code === 'AI_TIMEOUT';
 
+      console.warn(
+        `[IA:${params.operationLabel}] Fallo en modelo primario (${primaryModel}, intento ${
+          attempt + 1
+        }/${delays.length + 1}, ${check.code}): ${check.rawMessage}`
+      );
+
       // Non-transient config/API-key/validation error -> fail fast with accurate code
-      if (!check.isTransient && !check.isModelNotFound && !isTimeout) {
+      if (!check.isTransient && !check.isQuotaExhausted && !check.isModelNotFound && !isTimeout) {
         throw new ResilientAiError({
           technicalMessage: check.rawMessage,
           statusCode: check.statusCode || 500,
           code: check.code,
           userMessage: check.userMessage
         });
+      }
+
+      // Hard quota exhaustion -> skip sleep retries on same model, try fallback immediately once
+      if (check.isQuotaExhausted) {
+        break;
       }
 
       if (check.isTransient && attempt < delays.length) {
@@ -340,9 +374,9 @@ export async function generateContentWithRetryAndFallback<T>(params: {
       return { result, modelUsed: fallbackModel, retriesUsed, usedFallback: true };
     } catch (fallbackErr) {
       lastError = fallbackErr;
-      console.error(
-        `[IA:${params.operationLabel}] Error en modelo alternativo (${fallbackModel}):`,
-        fallbackErr
+      const fbCheck = classifyAiError(fallbackErr);
+      console.warn(
+        `[IA:${params.operationLabel}] Fallo en modelo alternativo (${fallbackModel}, ${fbCheck.code}): ${fbCheck.rawMessage}`
       );
     }
   }

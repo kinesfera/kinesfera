@@ -5,6 +5,7 @@ import {
 } from '../types';
 import { AnonymizedClinicalMarketingInsights } from '../utils/clinicalMarketingInsightsHelper';
 import {
+  buildFallbackMonthlyPlan,
   downloadAutoMonthlyPlanDocx,
   downloadAutoMonthlyPlanMarkdown,
   generateAutoMonthlyContentPlan,
@@ -133,14 +134,106 @@ export const AutoMonthlyMarketingPanel: React.FC<AutoMonthlyMarketingPanelProps>
     }
   };
 
-  // Auto-generate once per current month if no saved plan exists for current YYYY-MM
+  const handleCreateFallbackDraft = async () => {
+    const uid = auth.currentUser?.uid;
+    if (!uid) {
+      setErrorMsg('Inicia sesión en Firebase para crear y guardar el borrador sin IA.');
+      return;
+    }
+    setErrorMsg(null);
+    setErrorDetails(null);
+    setIsSaving(true);
+    try {
+      const targetMeta =
+        selectedMonthKey === currentMonth.monthKey
+          ? currentMonth
+          : { monthKey: selectedMonthKey, monthLabel: selectedMonthKey };
+      const fallback = await buildFallbackMonthlyPlan({
+        userId: uid,
+        targetMonth: targetMeta.monthKey,
+        targetMonthLabel: targetMeta.monthLabel,
+        clinicalInsights,
+        priorPlans: savedPlans
+      });
+      await onSavePlan(fallback);
+      setDraftPlan(fallback);
+      setStatusMsg(
+        `Borrador SIN IA de ${fallback.monthLabel} creado y guardado en Firebase. Puedes editarlo o regenerar con IA más tarde.`
+      );
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'No se pudo crear el borrador sin IA.');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleSaveForLater = async () => {
+    const uid = auth.currentUser?.uid;
+    if (!uid) return;
+    setErrorMsg(null);
+    setErrorDetails(null);
+    setIsSaving(true);
+    try {
+      const targetMeta =
+        selectedMonthKey === currentMonth.monthKey
+          ? currentMonth
+          : { monthKey: selectedMonthKey, monthLabel: selectedMonthKey };
+      const nowIso = new Date().toISOString();
+      const pending: AutoMonthlyContentPlan = draftPlan
+        ? { ...draftPlan, pendingGeneration: true, updatedAt: nowIso }
+        : {
+            id: targetMeta.monthKey,
+            userId: uid,
+            monthKey: targetMeta.monthKey,
+            monthLabel: targetMeta.monthLabel,
+            generatedDate: nowIso.slice(0, 10),
+            generationMode: 'automatico',
+            pendingGeneration: true,
+            generatedWithoutAI: true,
+            monthSummary: `Pendiente por generar para ${targetMeta.monthLabel}. Puedes crear un borrador sin IA o reintentar con IA más tarde.`,
+            seasonalAndTrendInsights: [],
+            competitorGapAnalysis: [],
+            weeklyCalendar: [],
+            educationalFamilyThemes: [],
+            seasonalWorkshopIdeas: [],
+            videoReelIdeas: [],
+            acquisitionMessages: [],
+            anonymousAchievementPosts: [],
+            webSources: [],
+            libraryDocsUsed: [],
+            priorMonthsAvoided: [],
+            createdAt: nowIso,
+            updatedAt: nowIso
+          };
+      await onSavePlan(pending);
+      setDraftPlan(pending);
+      setStatusMsg(`Guardado como pendiente ("Generar más tarde") para ${pending.monthLabel}.`);
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'No se pudo guardar como pendiente.');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  // Auto-generate at most once per current month per session if no saved plan exists for current YYYY-MM
   useEffect(() => {
     const uid = auth.currentUser?.uid;
     if (!uid) return;
     const hasCurrentMonth = savedPlans.some(p => p.monthKey === currentMonth.monthKey);
-    const guardKey = `${uid}_${currentMonth.monthKey}`;
-    if (!hasCurrentMonth && autoAttemptedRef.current !== guardKey && !isGenerating) {
+    const guardKey = `kinesfera_auto_plan_attempted_${uid}_${currentMonth.monthKey}`;
+    let alreadyAttemptedInSession = false;
+    try {
+      alreadyAttemptedInSession = window.sessionStorage.getItem(guardKey) === '1';
+    } catch {
+      alreadyAttemptedInSession = false;
+    }
+    if (!hasCurrentMonth && autoAttemptedRef.current !== guardKey && !alreadyAttemptedInSession && !isGenerating) {
       autoAttemptedRef.current = guardKey;
+      try {
+        window.sessionStorage.setItem(guardKey, '1');
+      } catch {
+        // Ignore storage errors
+      }
       runGeneration('automatico');
     }
   }, [savedPlans, currentMonth.monthKey]);
@@ -263,6 +356,25 @@ export const AutoMonthlyMarketingPanel: React.FC<AutoMonthlyMarketingPanelProps>
             <span>{draftPlan ? 'Regenerar' : 'Generar mes actual'}</span>
           </button>
 
+          <button
+            type="button"
+            disabled={isGenerating || isSaving}
+            onClick={handleCreateFallbackDraft}
+            className="px-3 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-bold text-xs flex items-center gap-1 cursor-pointer"
+          >
+            <FileText className="w-3.5 h-3.5" />
+            <span>Crear borrador sin IA</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={isGenerating || isSaving}
+            onClick={handleSaveForLater}
+            className="px-3 py-2 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 font-bold text-xs cursor-pointer"
+          >
+            Generar más tarde
+          </button>
+
           {draftPlan && (
             <>
               <button
@@ -323,15 +435,34 @@ export const AutoMonthlyMarketingPanel: React.FC<AutoMonthlyMarketingPanelProps>
               <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
               <span>{errorMsg}</span>
             </div>
-            <button
-              type="button"
-              onClick={() => runGeneration(lastAttemptedMode)}
-              disabled={isGenerating}
-              className="px-3 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-600 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shrink-0"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              <span>Reintentar</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={handleCreateFallbackDraft}
+                disabled={isSaving || isGenerating}
+                className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold flex items-center gap-1 cursor-pointer"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                <span>Crear borrador sin IA</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveForLater}
+                disabled={isSaving || isGenerating}
+                className="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 text-xs font-bold cursor-pointer"
+              >
+                Generar más tarde
+              </button>
+              <button
+                type="button"
+                onClick={() => runGeneration(lastAttemptedMode)}
+                disabled={isGenerating}
+                className="px-3 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-600 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Reintentar</span>
+              </button>
+            </div>
           </div>
           {errorDetails &&
             (errorDetails.statusCode !== undefined ||
@@ -378,9 +509,19 @@ export const AutoMonthlyMarketingPanel: React.FC<AutoMonthlyMarketingPanelProps>
           {/* Executive Summary & 3 Sources Summary */}
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
             <div className="lg:col-span-2 bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="font-black text-slate-800 uppercase tracking-wider text-[11px]">
-                  Resumen Estratégico del Mes (editable)
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-black text-slate-800 uppercase tracking-wider text-[11px] flex items-center gap-2">
+                  <span>Resumen Estratégico del Mes (editable)</span>
+                  {draftPlan.generatedWithoutAI && !draftPlan.pendingGeneration && (
+                    <span className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[10px] font-bold normal-case">
+                      Borrador sin IA
+                    </span>
+                  )}
+                  {draftPlan.pendingGeneration && (
+                    <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 text-[10px] font-bold normal-case">
+                      Pendiente para más tarde
+                    </span>
+                  )}
                 </span>
                 <span className="text-[11px] text-slate-500">
                   Fecha: {formatDateDMY(draftPlan.generatedDate)}

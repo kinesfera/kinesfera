@@ -214,6 +214,330 @@ export async function generateAutoMonthlyContentPlan(params: {
   };
 }
 
+function getChileanSeasonContext(monthNumber1to12: number): {
+  season: string;
+  keyDates: string[];
+  seasonalTheme: string;
+} {
+  switch (monthNumber1to12) {
+    case 1:
+    case 2:
+      return {
+        season: 'Verano',
+        keyDates: ['Vacaciones escolares', 'Preparación regreso a clases (fines de febrero)'],
+        seasonalTheme: 'Juego libre seguro al aire libre, agua, equilibrio y rutinas relajadas de verano'
+      };
+    case 3:
+      return {
+        season: 'Otoño (inicio)',
+        keyDates: ['Inicio de año escolar / jardín', 'Adaptación a nuevas rutinas'],
+        seasonalTheme: 'Transiciones tranquilas al colegio, atención, seguimiento de consignas y postura en aula'
+      };
+    case 4:
+      return {
+        season: 'Otoño',
+        keyDates: ['Semana del Libro y el Cuento', 'Día Mundial de la Actividad Física (6 de abril)'],
+        seasonalTheme: 'Movimiento lúdico en casa, cuentos para la calma y coordinación en familia'
+      };
+    case 5:
+      return {
+        season: 'Otoño',
+        keyDates: ['Día de la Madre', 'Evaluaciones tempranas de primer semestre'],
+        seasonalTheme: 'Acompañamiento temprano en bebés, juego motor respetuoso y regulación emocional'
+      };
+    case 6:
+      return {
+        season: 'Invierno (inicio)',
+        keyDates: ['Solsticio de invierno', 'Día del Padre', 'Cierre primer semestre escolar'],
+        seasonalTheme: 'Juegos psicomotores dentro de casa con materiales simples y rutinas de descanso'
+      };
+    case 7:
+      return {
+        season: 'Invierno',
+        keyDates: ['Vacaciones de invierno'],
+        seasonalTheme: 'Talleres recreativos de vacaciones, circuitos caseros con cojines y relajación'
+      };
+    case 8:
+      return {
+        season: 'Invierno (salida)',
+        keyDates: ['Día del Niño y la Niña', 'Retorno segundo semestre'],
+        seasonalTheme: 'Derecho al juego, autonomía motriz y confianza en el propio cuerpo'
+      };
+    case 9:
+      return {
+        season: 'Primavera (inicio)',
+        keyDates: ['Fiestas Patrias en Chile', 'Inicio de primavera'],
+        seasonalTheme: 'Juegos tradicionales (equilibrio, ritmo, lanzamientos) y movimiento al aire libre'
+      };
+    case 10:
+      return {
+        season: 'Primavera',
+        keyDates: ['Mes de la Salud Mental y Bienestar', 'Jornadas al aire libre'],
+        seasonalTheme: 'Regulación emocional a través del juego, respiración y vínculo en grupo'
+      };
+    case 11:
+      return {
+        season: 'Primavera',
+        keyDates: ['Día Universal del Niño (20 de noviembre)', 'Cierre de año escolar próximo'],
+        seasonalTheme: 'Celebración de avances del año, autonomía y preparación de transiciones'
+      };
+    case 12:
+    default:
+      return {
+        season: 'Verano (inicio)',
+        keyDates: ['Fin de año escolar', 'Fiestas de fin de año', 'Preparación talleres de verano'],
+        seasonalTheme: 'Cierre amoroso del año, calma ante cambios de rutina y juegos compartidos en familia'
+      };
+  }
+}
+
+/**
+ * Borrador de planificación mensual SIN IA.
+ * Usa estación del año (hemisferio sur / Chile), fechas del mes, temas educativos
+ * y datos agregados 100% anónimos de la app + documentos de negocio de Biblioteca.
+ */
+export async function buildFallbackMonthlyPlan(params: {
+  userId: string;
+  targetMonth?: string;
+  targetMonthLabel?: string;
+  clinicalInsights: AnonymizedClinicalMarketingInsights;
+  priorPlans: AutoMonthlyContentPlan[];
+}): Promise<AutoMonthlyContentPlan> {
+  const current = getCurrentMonthKeyAndLabel();
+  const monthKey = params.targetMonth || current.monthKey;
+  const monthLabel = params.targetMonthLabel || current.monthLabel;
+  const monthNum = Number((monthKey.split('-')[1] || '1')) || 1;
+  const seasonInfo = getChileanSeasonContext(monthNum);
+
+  let businessDocsNames: string[] = [];
+  try {
+    const allLibraryFiles = await libraryStorageService.loadLibraryFiles(params.userId);
+    businessDocsNames = allLibraryFiles
+      .filter(f => f.scope === 'negocio')
+      .map(f => sanitizeMarketingCopy(f.name));
+  } catch {
+    businessDocsNames = [];
+  }
+
+  const insights = params.clinicalInsights;
+  const topArea = insights.areaBreakdown[0]?.area || 'equilibrio y coordinación';
+  const topGoal = insights.topWorkedGoals[0]?.goal || 'seguimiento de instrucciones mediante el juego';
+  const topMaterial = insights.topHomemadeMaterials[0]?.material || 'cojines, cintas de papel y pelotas';
+  const improvedPct = insights.outcomeSummary.improvedPct || 0;
+  const totalSessions = insights.totalSessionsLogged || 0;
+  const workshopCount = insights.workshopSummary.activeGroups || 0;
+  const priorTopics = collectPriorMonthTopics(params.priorPlans, monthKey);
+
+  const nowIso = new Date().toISOString();
+  const todayYmd = nowIso.slice(0, 10);
+
+  const makePiece = (
+    id: string,
+    title: string,
+    objective: string,
+    format: string,
+    suggestedText: string,
+    audience: string,
+    extra?: Partial<AutoMonthlyContentPiece>
+  ): AutoMonthlyContentPiece => ({
+    id: `${monthKey}-noai-${id}`,
+    title: sanitizeMarketingCopy(title),
+    objective: sanitizeMarketingCopy(objective),
+    format: sanitizeMarketingCopy(format),
+    suggestedText: sanitizeMarketingCopy(suggestedText),
+    audience: sanitizeMarketingCopy(audience),
+    status: 'Planificado',
+    ...extra
+  });
+
+  const weeklyCalendar: AutoMonthlyContentPiece[] = [
+    makePiece(
+      'cal-1',
+      `Bienvenido ${monthLabel}: ${seasonInfo.season} en movimiento`,
+      'Conectar con la estación y fechas del mes',
+      'Carrusel (Instagram)',
+      `En ${seasonInfo.season}, los niños necesitan espacios seguros para explorar su cuerpo. Este mes compartiremos ideas simples para acompañar ${seasonInfo.seasonalTheme.toLowerCase()}. Fechas clave: ${seasonInfo.keyDates.join(' · ')}.`,
+      'Familias de 0 a 10 años',
+      { weekLabel: 'Semana 1', dayAndChannel: 'Lunes · Instagram', basedOnSource: 'Estacionalidad Chile' }
+    ),
+    makePiece(
+      'cal-2',
+      `Juego simple en casa con ${topMaterial}`,
+      'Educar con actividades realizables en el hogar',
+      'Reel / Video corto',
+      `No necesitas juguetes caros: con ${topMaterial} puedes armar un circuito entretenido de 10 minutos para fortalecer ${topArea.toLowerCase()} y cerrar con respiración tranquila.`,
+      'Madres, padres y cuidadores',
+      { weekLabel: 'Semana 2', dayAndChannel: 'Miércoles · Instagram / WhatsApp', basedOnSource: 'Métricas anónimas de pautas' }
+    ),
+    makePiece(
+      'cal-3',
+      `¿Cómo apoyar ${topGoal.toLowerCase()} sin presionar?`,
+      'Responder dudas frecuentes de crianza y psicomotricidad',
+      'Post educativo / Correo',
+      `Cuando las consignas se presentan a través del juego, el cuerpo y la voz tranquila del adulto, los niños comprenden y participan con más confianza. Te compartimos 3 pasos concretos para probar esta semana.`,
+      'Familias y educadoras',
+      { weekLabel: 'Semana 3', dayAndChannel: 'Viernes · Correo / Redes', basedOnSource: 'Objetivos frecuentes anónimos' }
+    ),
+    makePiece(
+      'cal-4',
+      `Cupos y agenda ${monthLabel}: sesiones individuales y talleres`,
+      'Invitar a evaluación inicial o talleres grupales',
+      'Historia / WhatsApp',
+      `¿Te gustaría conocer cómo va el desarrollo psicomotor de tu hijo/a en ${seasonInfo.season}? Escríbenos por WhatsApp para coordinar una evaluación inicial o sumarte a nuestros grupos de taller (${workshopCount > 0 ? `${workshopCount} grupo(s) activo(s)` : 'inscripciones abiertas'}).`,
+      'Nuevas familias',
+      { weekLabel: 'Semana 4', dayAndChannel: 'Martes · WhatsApp / Instagram', basedOnSource: 'Invitación directa' }
+    )
+  ];
+
+  const educationalFamilyThemes: AutoMonthlyContentPiece[] = [
+    makePiece(
+      'edu-1',
+      `Claves de ${seasonInfo.season} para el movimiento y el descanso`,
+      'Educación preventiva para familias',
+      'Carrusel',
+      `Guía breve con 4 rutinas de ${seasonInfo.season.toLowerCase()} para equilibrar juego activo y momentos de calma antes de dormir.`
+      , 'Familias 0-8 años'
+    ),
+    makePiece(
+      'edu-2',
+      'Las 5 fases de una sesión de psicomotricidad explicadas fácil',
+      'Dar transparencia al método de trabajo',
+      'Post / Infografía',
+      'Círculo de bienvenida, juego, representación, relajación y orden de la sala: así ayudamos a los niños a organizarse y disfrutar.'
+      , 'Familias nuevas'
+    ),
+    makePiece(
+      'edu-3',
+      'Señales para consultar a tiempo en el desarrollo motor infantil',
+      'Fomentar consulta oportuna sin alarmismo',
+      'Carrusel educativo',
+      'Cada niño tiene su ritmo, y acompañar a tiempo hace una gran diferencia. Revisa hitos y señales en las que una mirada profesional puede ayudar.'
+      , 'Familias de bebés y preescolares'
+    )
+  ];
+
+  const seasonalWorkshopIdeas: AutoMonthlyContentPiece[] = [
+    makePiece(
+      'wk-1',
+      `Taller de ${seasonInfo.season}: Exploradores en movimiento`,
+      'Ofrecer experiencia grupal acotada de la época',
+      'Taller grupal (4 sesiones)',
+      `Sesiones de 60 minutos centradas en ${seasonInfo.seasonalTheme.toLowerCase()}, cerrando siempre con un cuento tranquilo de respiración.`
+      , 'Niños de 3 a 6 años'
+    ),
+    makePiece(
+      'wk-2',
+      'Jornada juego en familia: materiales simples y calma',
+      'Fortalecer vínculo familia-centro',
+      'Encuentro único sábado',
+      `Instancia práctica con ${topMaterial} para que madres, padres y cuidadores se lleven 3 juegos listos para usar en casa.`
+      , 'Familias con niños de 1 a 5 años'
+    )
+  ];
+
+  const videoReelIdeas: AutoMonthlyContentPiece[] = [
+    makePiece(
+      'reel-1',
+      `3 ideas con ${topMaterial} en 30 segundos`,
+      'Alcance orgánico y guardados',
+      'Reel 30s',
+      `Muestra paso a paso tres formas de jugar en casa trabajando ${topArea.toLowerCase()}. Termina con un llamado a guardar el video.`
+      , 'Familias en Instagram'
+    ),
+    makePiece(
+      'reel-2',
+      'Cierre de calma: la respiración de la pluma',
+      'Mostrar herramientas reales de relajación',
+      'Reel 20s',
+      'Un ejercicio muy simple para pasar del juego intenso a la tranquilidad en menos de 2 minutos.'
+      , 'Familias y educadoras'
+    )
+  ];
+
+  const acquisitionMessages: AutoMonthlyContentPiece[] = [
+    makePiece(
+      'acq-1',
+      'Mensaje WhatsApp para familias que consultaron antes',
+      'Reactivar consultas pendientes con calidez',
+      'WhatsApp directo',
+      `Hola, ¿cómo están? Les escribimos desde Kinesfera porque estamos abriendo horas de ${monthLabel} para evaluación y psicomotricidad (${seasonInfo.season}). Si aún desean conversar sobre las necesidades de su hijo/a, cuéntenos y les enviamos disponibilidad.`
+      , 'Consultas previas'
+    ),
+    makePiece(
+      'acq-2',
+      'Mensaje para jardines infantiles y escuelas',
+      'Abrir alianzas y talleres de temporada',
+      'Correo breve',
+      `Estimado equipo: compartimos nuestras propuestas de ${monthLabel} (${seasonInfo.seasonalTheme.toLowerCase()}) y disponibilidad para orientación psicomotriz o talleres para familias y docentes.`
+      , 'Directivas / Educadoras'
+    )
+  ];
+
+  const anonymousAchievementPosts: AutoMonthlyContentPiece[] = [
+    makePiece(
+      'ach-1',
+      `Avances reales en ${topArea}`,
+      'Comunicar impacto con total confidencialidad',
+      'Post / Historia',
+      `En nuestro registro anónimo de ${totalSessions} sesión(es) analizadas, el ${improvedPct}% de los indicadores registrados muestra mejoras sostenidas. Trabajamos siempre respetando el ritmo de cada niño.`,
+      'Comunidad Kinesfera',
+      { backingMetric: `${totalSessions} sesiones registradas · ${improvedPct}% indicadores en mejora (anónimo)` }
+    ),
+    makePiece(
+      'ach-2',
+      `Meta destacada del periodo: ${topGoal}`,
+      'Mostrar foco clínico en lenguaje cercano',
+      'Carrusel breve',
+      `Una de las metas más acompañadas en sala es ${topGoal.toLowerCase()}, combinando juego, consignas claras y cierre tranquilo.`
+      , 'Familias y derivadores',
+      { backingMetric: `Cohorte anónima: ${insights.totalUsers} usuarios` }
+    ),
+    makePiece(
+      'ach-3',
+      `Acompañamiento grupal en talleres de psicomotricidad`,
+      'Visibilizar el valor del aprendizaje con pares',
+      'Post foto / texto',
+      `Con ${workshopCount} grupo(s) de taller registrado(s) y ${insights.workshopSummary.totalParticipants} participante(s) en total (sin datos personales), el juego compartido fortalece la confianza y el respeto de turnos.`,
+      'Familias de 3 a 7 años',
+      { backingMetric: `Asistencia promedio anónima: ${insights.workshopSummary.averageAttendancePct}%` }
+    )
+  ];
+
+  return {
+    id: monthKey,
+    userId: params.userId,
+    monthKey,
+    monthLabel,
+    generatedDate: todayYmd,
+    generationMode: 'automatico',
+    generatedWithoutAI: true,
+    monthSummary: sanitizeMarketingCopy(
+      `Borrador creado sin IA para ${monthLabel} (${seasonInfo.season} en Chile). Fechas clave: ${seasonInfo.keyDates.join(', ')}. Enfocado en ${seasonInfo.seasonalTheme.toLowerCase()}, integrando métricas anónimas (${insights.totalUsers} usuarios, ${totalSessions} sesiones) y listo para editar o regenerar con IA más tarde.`
+    ),
+    seasonalAndTrendInsights: [
+      { insight: `Estación en Chile: ${seasonInfo.season}. Fechas del mes: ${seasonInfo.keyDates.join(' · ')}.`, sourceHint: 'Calendario local' },
+      { insight: `Eje educativo sugerido: ${seasonInfo.seasonalTheme}.`, sourceHint: 'Plantilla base Kinesfera' }
+    ],
+    competitorGapAnalysis: [
+      {
+        observation: 'Muchas publicaciones infantiles muestran solo ejercicios rígidos sin considerar el juego ni la calma.',
+        kinesferaDifferentiator: 'Explicar las 5 fases psicomotoras con ejemplos reales y materiales cotidianos del hogar.'
+      }
+    ],
+    weeklyCalendar,
+    educationalFamilyThemes,
+    seasonalWorkshopIdeas,
+    videoReelIdeas,
+    acquisitionMessages,
+    anonymousAchievementPosts,
+    webSources: [],
+    libraryDocsUsed: businessDocsNames,
+    priorMonthsAvoided: priorTopics.slice(0, 12),
+    createdAt: nowIso,
+    updatedAt: nowIso
+  };
+}
+
 export function buildAutoMonthlyPlanMarkdown(plan: AutoMonthlyContentPlan): string {
   const lines: string[] = [];
   lines.push(`# Planificación Mensual de Contenidos — ${plan.monthLabel}`);

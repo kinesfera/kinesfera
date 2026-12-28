@@ -1728,6 +1728,8 @@ export interface RelaxationStoryRecord {
   wordCount: number;
   breathingClosingCue?: string;
   createdDate: string; // YYYY-MM-DD
+  generatedWithoutAI?: boolean;
+  pendingGeneration?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -1776,6 +1778,8 @@ export interface AutoMonthlyContentPlan {
   libraryDocsUsed: string[];
   priorMonthsAvoided: string[];
   customNotes?: string;
+  generatedWithoutAI?: boolean;
+  pendingGeneration?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -1847,6 +1851,136 @@ export interface SchoolMeetingRecord {
   generatedReportDate?: string;
   generatedFollowUpReportText?: string;
   suggestedStrategiesUsed?: SchoolSuggestedStrategyItem[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+// ============================================================================
+// EVOLUCIÓN POR OBJETIVOS MEDIBLES (PARTE B)
+// ============================================================================
+
+export type GoalTrackingIndicatorType =
+  | 'hine_section'
+  | 'hine_item'
+  | 'motor_milestone'
+  | 'psychomotor_area'
+  | 'progress_note';
+
+export type GoalAreaCategory =
+  | 'Tono muscular'
+  | 'Movimiento'
+  | 'Simetría'
+  | 'Control cefálico'
+  | 'Postura'
+  | 'Reflejos y reacciones'
+  | 'Pares craneales'
+  | 'Seguimiento de instrucciones'
+  | 'Juego y representación'
+  | 'Comunicación'
+  | 'Equilibrio y espacio-tiempo'
+  | 'Otro';
+
+export interface MeasurableGoalRecord {
+  id: string;
+  userId: string;
+  patientId: string;
+  text: string;
+  area: GoalAreaCategory | string;
+  trackingIndicatorType: GoalTrackingIndicatorType;
+  linkedHineSectionKeys?: string[];
+  linkedHineItemKeys?: string[];
+  linkedMilestoneKey?: string;
+  linkedPsychomotorArea?: string;
+  source?: 'informe_inicial' | 'manual';
+  statusOverride?: GoalAchievementStatus | null;
+  statusOverrideNote?: string;
+  statusOverrideDate?: string;
+  active?: boolean;
+  createdDate: string; // YYYY-MM-DD
+  createdAt: string;
+  updatedAt: string;
+}
+
+// ============================================================================
+// AGENDA MÍNIMA Y "SESIÓN DE HOY" (PARTE C)
+// ============================================================================
+
+export type ScheduleSessionStatus =
+  | 'programada'
+  | 'en_curso'
+  | 'realizada'
+  | 'reprogramada'
+  | 'cancelada';
+
+export interface ScheduleEntry {
+  id: string;
+  userId: string;
+  targetType: 'paciente' | 'taller';
+  patientId?: string;
+  groupId?: string;
+  targetName: string;
+  dayOfWeek: number; // 0=Dom, 1=Lun, ..., 6=Sab
+  specificDate?: string; // YYYY-MM-DD opcional para sesiones puntuales
+  time: string; // HH:MM
+  durationMinutes: number;
+  weeklyFrequency: number; // sesiones por semana
+  sessionStatus: ScheduleSessionStatus;
+  notes?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type PsychomotorPhaseKey =
+  | 'circulo'
+  | 'juego'
+  | 'representacion'
+  | 'relajacion'
+  | 'ordenar';
+
+export interface SessionProposalGoalItem {
+  goalId?: string;
+  goalText: string;
+  area?: string;
+  status: GoalAchievementStatus;
+  priorityLabel: 'Prioridad alta' | 'Continuidad' | 'Mantención breve';
+}
+
+export interface SessionProposalActivity {
+  id: string;
+  phase: PsychomotorPhaseKey;
+  phaseLabel: string;
+  title: string;
+  description: string;
+  materials: string;
+  durationMinutes: number;
+  source: string; // Biblioteca, Banco base, Ajuste por desempeño, IA
+}
+
+export interface SessionProposalComplexityAdjustment {
+  direction: 'sube' | 'variacion' | 'simplifica' | 'mantiene';
+  label: string;
+  reason: string;
+}
+
+export interface SessionProposalRecord {
+  id: string;
+  userId: string;
+  scheduleEntryId?: string;
+  date: string; // YYYY-MM-DD
+  targetType: 'paciente' | 'taller';
+  patientId?: string;
+  groupId?: string;
+  targetName: string;
+  lastSessionSummary: string;
+  prioritizedGoals: SessionProposalGoalItem[];
+  complexityAdjustment: SessionProposalComplexityAdjustment;
+  activitiesByPhase: SessionProposalActivity[];
+  suggestedStoryId?: string;
+  suggestedStoryTitle?: string;
+  groupAdaptations?: string[];
+  enrichedWithAI?: boolean;
+  status: 'activa' | 'editada' | 'descartada';
+  clinicianNotes?: string;
   createdAt: string;
   updatedAt: string;
 }

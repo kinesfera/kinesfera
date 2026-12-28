@@ -4,6 +4,7 @@ import {
   ComprehensiveReport,
   GoalAchievementStatus,
   HineEvaluationRecord,
+  MeasurableGoalRecord,
   PatientAnamnesis,
   ProgressChartSeries,
   ProgressGoalAnalysis,
@@ -54,6 +55,7 @@ interface ProgressReportViewProps {
   progressNotes: ProgressNote[];
   comprehensiveReports?: ComprehensiveReport[];
   progressReports: ProgressReportRecord[];
+  measurableGoals?: MeasurableGoalRecord[];
   onSaveProgressReport: (report: ProgressReportRecord) => Promise<void> | void;
   onDeleteProgressReport: (reportId: string) => Promise<void> | void;
   onUpdatePatient?: (updatedPatient: User) => void;
@@ -326,6 +328,7 @@ export const ProgressReportView: React.FC<ProgressReportViewProps> = ({
   progressNotes,
   comprehensiveReports = [],
   progressReports,
+  measurableGoals = [],
   onSaveProgressReport,
   onDeleteProgressReport,
   onUpdatePatient,
@@ -391,6 +394,7 @@ export const ProgressReportView: React.FC<ProgressReportViewProps> = ({
         hineHistory: hineList,
         spmRecords: spmList,
         previousReports: progressReports,
+        measurableGoals,
         clinicianName,
         clinicianSpecialty,
         clinicianRegistry,
@@ -414,6 +418,7 @@ export const ProgressReportView: React.FC<ProgressReportViewProps> = ({
       hineHistory,
       spmRecords,
       previousReports: progressReports,
+      measurableGoals,
       clinicianName,
       clinicianSpecialty,
       clinicianRegistry,
